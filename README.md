@@ -145,11 +145,37 @@ with activity and disk use with backup retention.
 ```bash
 git clone https://github.com/rollopack/tikpilot2.git && cd tikpilot2
 cp .env.example .env
+# Edit .env and set a unique, strong ADMIN_PASSWORD before starting.
+mkdir -p data
+sudo chown 10001:10001 data
 docker compose up -d --build
 ```
 
-The panel opens at `http://your-server:8080`. Login `admin`, password `admin`,
-change it right after the first login.
+Docker binds to `127.0.0.1:8080` by default, so the panel is not published on
+all host interfaces. Open `http://127.0.0.1:8080` locally or put a reverse
+proxy on the same host in front of it. To publish directly on another
+interface, set `DOCKER_BIND_ADDRESS` and `DOCKER_PORT` in `.env`; restrict
+administrative access with `ADMIN_NETWORKS` (for example,
+`ADMIN_NETWORKS=10.20.0.0/16`). An empty `ADMIN_NETWORKS` preserves access but
+logs a prominent warning because any network that can reach the listener can
+reach the administration pages.
+
+The container runs as UID/GID `10001`. Before upgrading an existing Docker
+installation, stop it and make its data directory writable by that account:
+
+```bash
+docker compose down
+sudo chown -R 10001:10001 ./data
+docker compose up -d --build
+```
+
+For a fresh install, create `data/` and set its ownership as shown in the
+installation commands above before the first start. Apply the same ownership
+to any separately mounted backup directory. The
+bootstrap `ADMIN_PASSWORD` is only used when creating the first account; it
+does not reset an existing account. For an existing installation, change the
+password in **Settings → Access** and set a non-empty `ADMIN_PASSWORD` in
+`.env` so Compose can start securely.
 
 To store router backups on a separate disk or NAS, keep the default
 `./data:/data` mount and put the extra mount in a local
@@ -183,10 +209,12 @@ docker compose up -d
 ```
 
 No rebuild is needed for that, `--build` is only for code changes. To check what
-actually arrived: `docker compose exec tikpilot2 env | sort`.
+actually arrived, inspect a specific non-secret setting, for example
+`docker compose exec tikpilot2 printenv ADMIN_NETWORKS`. Avoid dumping the full
+environment: it includes credentials and keys.
 
-The published port is the left side of `ports`, for example `"6060:8080"`. There
-is no reason to change the inner one.
+`DOCKER_PORT` changes the host-side port; the container port stays `8080`.
+`DOCKER_BIND_ADDRESS` controls which host interface publishes it.
 
 ### Ubuntu as a service
 
@@ -1172,7 +1200,9 @@ tar czf tikpilot2-$(date +%F).tar.gz data/ .env
 | Variable | Default | What it sets |
 |---|---|---|
 | `DEFAULT_LANG` | `en` | interface language: `en` or `it` |
-| `ADMIN_USERNAME` / `ADMIN_PASSWORD` | `admin` / `admin` | the account created on first start |
+| `ADMIN_USERNAME` | `admin` | the account created on first start |
+| `ADMIN_PASSWORD` | `admin` for direct app runs; required by Docker Compose | the first account's password |
+| `DOCKER_BIND_ADDRESS` / `DOCKER_PORT` | `127.0.0.1` / `8080` | Docker host interface and port |
 | `SECRET_KEY` | generated | cookie signing |
 | `FERNET_KEY` | generated | device password encryption |
 | `DATA_DIR` | `./data` | where the database, keys and backups live |
@@ -1200,7 +1230,7 @@ tar czf tikpilot2-$(date +%F).tar.gz data/ .env
 | `SESSION_MAX_AGE` | `43200` | session lifetime, seconds |
 | `SESSION_REMEMBER_AGE` | `2592000` | session lifetime with "Remember me" ticked, seconds |
 | `JOB_RETENTION_DAYS` | `90` | how long to keep the job history |
-| `ADMIN_NETWORKS` | empty | networks allowed to reach the panel (the status page stays public) |
+| `ADMIN_NETWORKS` | empty | networks allowed to reach the panel; empty keeps access unrestricted and logs a warning |
 | `TRUSTED_PROXIES` | `127.0.0.1,::1` | proxies whose `X-Forwarded-For` may be trusted |
 | `COOKIE_SECURE` | `0` | set to `1` when running behind HTTPS |
 
