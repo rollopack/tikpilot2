@@ -17,7 +17,7 @@ from ..auth import (
     require,
     set_session_cookie,
 )
-from ..config import settings
+from ..config import BASE_DIR, settings
 from ..crypto import hash_password
 from .. import (demo, i18n, invites, loginguard, model_aliases, operator,
                 permissions, prefs, vendors)
@@ -268,6 +268,8 @@ SETTINGS_TABS: tuple[dict[str, str], ...] = (
      "sub": "Who signs in to the panel and what they may do"},
     {"key": "collect", "name": "Data collection", "need": "settings.view",
      "sub": "How often the panel polls the sites and what it measures"},
+    {"key": "operations", "name": "Backups & updates", "need": "settings.view",
+     "sub": "Preferred backup formats and controls for sensitive exports"},
     {"key": "alerts", "name": "Thresholds", "need": "alerts.view",
      "sub": "Rules and delivery. What is firing right now is on the monitoring page"},
     {"key": "reference", "name": "Reference lists", "need": "settings.view",
@@ -284,6 +286,7 @@ TAB_PREFS: dict[str, tuple[str, ...]] = {
                 "Retention"),
     "alerts": ("Notifications",),
     "system": ("Interface",),
+    "operations": ("Backups", "Updates"),
 }
 
 

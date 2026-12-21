@@ -164,6 +164,25 @@ FIELDS: tuple[Field, ...] = (
           "Warn when free space drops below, %",
           "Free space on the disk holding the database. Once it runs out the panel stops writing altogether: no device logs, no history, no delivery marks. Zero turns the check off.",
           0, 90),
+
+    Field("BACKUP_DEFAULT_BINARY", "backup_default_binary", "bool", "Backups",
+          "Prefer binary backup (.backup)",
+          "Preselect the binary format in manual and scheduled backup forms."),
+    Field("BACKUP_DEFAULT_EXPORT", "backup_default_export", "bool", "Backups",
+          "Prefer text export (.rsc)",
+          "Preselect the text format in manual and scheduled backup forms."),
+    Field("BACKUP_ALLOW_SENSITIVE", "backup_allow_sensitive", "bool", "Backups",
+          "Allow sensitive values in backups",
+          "Preselects show-sensitive for manual and scheduled backups. Passwords will be included unless the operator clears the option for that run."),
+    Field("UPDATE_DEFAULT_BINARY", "update_default_binary", "bool", "Updates",
+          "Prefer binary backup before updates (.backup)",
+          "Preselect the binary backup before a RouterOS update."),
+    Field("UPDATE_DEFAULT_EXPORT", "update_default_export", "bool", "Updates",
+          "Prefer text export before updates (.rsc)",
+          "Preselect the text export before a RouterOS update."),
+    Field("UPDATE_ALLOW_SENSITIVE", "update_allow_sensitive", "bool", "Updates",
+          "Allow sensitive values before updates",
+          "Preselects show-sensitive for pre-update backups. Passwords will be included unless the operator clears the option for that run."),
 )
 
 BY_KEY = {field.key: field for field in FIELDS}

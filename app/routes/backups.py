@@ -111,6 +111,9 @@ async def backups_page(
         groups=query("SELECT id, name FROM groups ORDER BY name COLLATE NOCASE"),
         archives=panelbackup.listing() if permissions.has(user, "panel.backup") else [],
         weekdays=sorted(schedules.DAY_NAMES.items()),
+        default_binary=settings.backup_default_binary,
+        default_export=settings.backup_default_export,
+        allow_sensitive=settings.backup_allow_sensitive,
     )
 
 
@@ -267,6 +270,21 @@ async def create_schedule(request: Request,
         return JSONResponse({"error": "Unknown backup schedule target"}, status_code=400)
     if target == schedules.TARGET_PANEL and not permissions.has(user, "panel.backup"):
         raise Forbidden("You do not have permission to create panel archives")
+    show_sensitive = str(payload.get("show_sensitive") or "").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if (
+        show_sensitive
+        and target != schedules.TARGET_PANEL
+        and not settings.backup_allow_sensitive
+    ):
+        return JSONResponse(
+            {"error": i18n.translate_text(
+                "Sensitive exports are disabled in panel settings",
+                resolve_lang(request, user),
+            )},
+            status_code=400,
+        )
 
     at_time = str(payload.get("at_time") or "").strip()
     if schedules.parse_time(at_time) is None:
@@ -297,7 +315,7 @@ async def create_schedule(request: Request,
             keep,
             1 if payload.get("do_binary", True) else 0,
             1 if payload.get("do_export", True) else 0,
-            1 if payload.get("show_sensitive", False) else 0,
+            1 if show_sensitive else 0,
             schedules.next_run(at_time, days),
             utcnow(),
         ),

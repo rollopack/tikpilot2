@@ -1,21 +1,20 @@
 {#
-    Форма параметров. Показывает только те группы, что переданы во
-    `pref_groups`: одна и та же форма стоит на нескольких вкладках.
+    Render the preference groups in `pref_groups`. Most tabs use this as a
+    complete form; the operations tab embeds the fields in one shared form.
 
-    Скрытые `pref_group` перечисляют, что именно эта форма охватывает.
-    Без них выключенный флажок с чужой вкладки выглядел бы как снятый:
-    браузер невыбранный флажок не отправляет вовсе, и обработчик, не
-    зная границ формы, погасил бы всё, чего в ней нет.
+    Hidden `pref_group` values tell the handler which checkbox groups were
+    submitted. Without them, unchecked boxes from other tabs could be mistaken
+    for values the user intended to turn off.
 #}
+{% if not pref_fields_only %}
 <form method="post" action="/settings/prefs">
     <input type="hidden" name="tab" value="{{ tab }}">
     {% for group in pref_groups %}
     <input type="hidden" name="pref_group" value="{{ group.name }}">
     {% endfor %}
+{% endif %}
 
-    {# Заголовок раздела не пишем, когда раздел один: над ним уже стоит
-       заголовок блока, и «Интерфейс панели / Интерфейс» это два раза
-       одно и то же. #}
+    {# Omit the group heading when the surrounding panel already names it. #}
     <div class="pref-columns">
     {% for group in pref_groups %}
     <div class="pref-group">
@@ -53,5 +52,7 @@
     </div>
     {% endfor %}
     </div>
+{% if not pref_fields_only %}
     <button class="btn primary" type="submit">Save settings</button>
 </form>
+{% endif %}

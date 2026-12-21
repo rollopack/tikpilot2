@@ -12,6 +12,7 @@ from fastapi.responses import JSONResponse, RedirectResponse
 from .. import i18n, permissions, worker
 from ..actions import describe_params, get_action, list_actions
 from ..auth import Forbidden, client_ip, current_user, require
+from ..config import settings
 from ..database import log_audit, query, query_one
 from .deps import render, render_partial, resolve_lang, templates
 
@@ -56,6 +57,20 @@ async def start_job(request: Request, user=Depends(current_user)):
         raise Forbidden("Some selected devices are unavailable")
 
     params = payload.get("params") or {}
+    if _param_enabled(params.get("show_sensitive")):
+        allowed = {
+            "backup": settings.backup_allow_sensitive,
+            "upgrade_ros": settings.update_allow_sensitive,
+        }.get(action_name, True)
+        if not allowed:
+            return JSONResponse(
+                {"error": i18n.translate_text(
+                    "Sensitive exports are disabled in panel settings",
+                    resolve_lang(request, user),
+                )},
+                status_code=400,
+            )
+
     # Проверяем обязательные параметры до постановки в очередь
     for p in action.params:
         if p.required and not str(params.get(p.name, "")).strip():

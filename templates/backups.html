@@ -258,9 +258,11 @@
             </div>
             <div class="field" id="r-device-backup-options">
                 <label>What to take from devices</label>
-                <label class="check"><input type="checkbox" id="r-binary" checked><span>Binary .backup</span></label>
-                <label class="check"><input type="checkbox" id="r-export" checked><span>Text .rsc</span></label>
-                <label class="check"><input type="checkbox" id="r-sensitive"><span>Include passwords in the export (show-sensitive)</span></label>
+                <label class="check"><input type="checkbox" id="r-binary" {% if default_binary %}checked{% endif %}><span>Binary .backup</span></label>
+                <label class="check"><input type="checkbox" id="r-export" {% if default_export %}checked{% endif %}><span>Text .rsc</span></label>
+                {% if allow_sensitive %}
+                <label class="check"><input type="checkbox" id="r-sensitive" checked><span>Include passwords in the export (show-sensitive)</span></label>
+                {% endif %}
             </div>
             <div class="field">
                 <label for="r-name">Label</label>
@@ -273,9 +275,11 @@
             <p>{{ _("Jobs run one at a time. If several rules target one router, each applies its own N to the full history. A .backup and .rsc from one job count as one set; a lower N permanently removes older sets that a later rule cannot restore.") }}</p>
         </div>
 
+        {% if allow_sensitive %}
         <div class="alert warn" id="r-sensitive-warning">
             {{ _("Warning: when enabled, passwords and other sensitive values will be included in the text .rsc file. The scheduled rule's Copies to keep limit applies. Enable only when needed and restrict access to backup files.") }}
         </div>
+        {% endif %}
         <div class="btn-row">
             <button class="btn primary" onclick="createRule()">Add a rule</button>
         </div>
@@ -409,18 +413,21 @@ docker start tikpilot2</pre>
 
     function ruleTargetChanged() {
         const target = document.getElementById('r-target').value;
+        const sensitiveWarning = document.getElementById('r-sensitive-warning');
         document.getElementById('r-group-field').style.display =
             target === 'group' ? '' : 'none';
         document.getElementById('r-device-backup-options').style.display =
             target === 'panel' ? 'none' : '';
-        document.getElementById('r-sensitive-warning').style.display =
-            target === 'panel' ? 'none' : '';
+        if (sensitiveWarning) {
+            sensitiveWarning.style.display = target === 'panel' ? 'none' : '';
+        }
     }
 
     async function createRule() {
         const days = Array.from(document.querySelectorAll('.r-day:checked'))
             .map((cb) => cb.value).join(',');
         const target = document.getElementById('r-target').value;
+        const sensitive = document.getElementById('r-sensitive');
         try {
             await api('/api/backup-schedules', { json: {
                 target: target,
@@ -430,7 +437,7 @@ docker start tikpilot2</pre>
                 keep: document.getElementById('r-keep').value,
                 do_binary: document.getElementById('r-binary').checked,
                 do_export: document.getElementById('r-export').checked,
-                show_sensitive: document.getElementById('r-sensitive').checked,
+                show_sensitive: sensitive ? sensitive.checked : false,
                 name: document.getElementById('r-name').value,
             }});
             window.location.reload();

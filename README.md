@@ -1194,7 +1194,8 @@ tar czf tikpilot2-$(date +%F).tar.gz data/ .env
 
 > Settings marked **panel** can also be changed in the panel itself, without
 > editing this file or restarting: **Settings**, on the Data collection,
-> Thresholds and System tabs. A value set in the panel wins over the file.
+> Backups & updates, Thresholds and System tabs. A value set in the panel wins
+> over the file.
 
 
 | Variable | Default | What it sets |
@@ -1211,6 +1212,10 @@ tar czf tikpilot2-$(date +%F).tar.gz data/ .env
 | `API_TIMEOUT` | `10` | RouterOS API timeout, seconds |
 | `FTP_TIMEOUT` | `30` | backup download timeout, seconds |
 | `BACKUP_TRANSPORT` | `auto` | how backups are fetched: `auto` (SFTP, then FTP), `sftp`, `ftp` |
+| `BACKUP_DEFAULT_BINARY` / `BACKUP_DEFAULT_EXPORT` | `1` / `1` | preferred formats preselected for manual and scheduled backups |
+| `BACKUP_ALLOW_SENSITIVE` | `0` | allow and preselect sensitive values in backups; unset the per-run checkbox to exclude passwords |
+| `UPDATE_DEFAULT_BINARY` / `UPDATE_DEFAULT_EXPORT` | `1` / `1` | preferred formats preselected for pre-update backups |
+| `UPDATE_ALLOW_SENSITIVE` | `0` | allow and preselect sensitive values in pre-update exports; unset the per-run checkbox to exclude passwords |
 | `UPDATE_CHECK` | `0` | optionally check GitHub for a newer Tikpilot² release |
 | `MONITOR_ENABLED` | `1` | availability monitoring |
 | `MONITOR_INTERVAL` | `60` | how often to check the link, seconds |

@@ -1167,6 +1167,7 @@ def act_logging_off(mt: MikroTik, device: dict[str, Any],
             "show_sensitive",
             "Include passwords in the export (show-sensitive)",
             "checkbox",
+            help="Includes passwords and other sensitive values in plain text. Clear this option unless needed.",
         ),
         ActionParam(
             "backup_password",
@@ -1179,6 +1180,8 @@ def act_logging_off(mt: MikroTik, device: dict[str, Any],
 )
 def act_backup(mt: MikroTik, device: dict[str, Any], params: dict[str, Any]) -> str:
     """Create and download a backup as a separate bulk action."""
+    if _as_bool(params.get("show_sensitive", False)) and not settings.backup_allow_sensitive:
+        raise DeviceError("Sensitive exports are disabled in panel settings")
     return _run_backup(mt, device, params)
 
 
@@ -1429,6 +1432,9 @@ def act_upgrade_ros(mt: MikroTik, device: dict[str, Any], params: dict[str, Any]
     If no RouterOS update is available, do not download packages or reboot
     unless a RouterBOOT upgrade was requested separately.
     """
+    if _as_bool(params.get("show_sensitive", False)) and not settings.update_allow_sensitive:
+        raise DeviceError("Sensitive exports are disabled in panel settings")
+
     channel = (params.get("channel") or "").strip()
     wait_back = _as_int(params.get("wait_back"), 420)
     download_timeout = _as_int(params.get("download_timeout"), 1800)
@@ -1663,6 +1669,42 @@ def _kb(size: int) -> str:
 
 def action_to_dict(action: Action) -> dict[str, Any]:
     """Serialize an action for templates and JSON responses."""
+    format_defaults = {
+        "backup": {
+            "do_binary": settings.backup_default_binary,
+            "do_export": settings.backup_default_export,
+        },
+        "upgrade_ros": {
+            "do_binary": settings.update_default_binary,
+            "do_export": settings.update_default_export,
+        },
+    }.get(action.name, {})
+
+    allow_sensitive = {
+        "backup": settings.backup_allow_sensitive,
+        "upgrade_ros": settings.update_allow_sensitive,
+    }.get(action.name, True)
+
+    params = []
+    for param in action.params:
+        if param.name == "show_sensitive" and not allow_sensitive:
+            continue
+        default = param.default
+        if param.name in format_defaults:
+            default = "1" if format_defaults[param.name] else ""
+        elif param.name == "show_sensitive" and allow_sensitive:
+            default = "1"
+        params.append({
+            "name": param.name,
+            "label": param.label,
+            "type": param.type,
+            "required": param.required,
+            "default": default,
+            "placeholder": param.placeholder,
+            "help": param.help,
+            "options": param.options,
+        })
+
     return {
         "name": action.name,
         "label": action.label,
@@ -1671,19 +1713,7 @@ def action_to_dict(action: Action) -> dict[str, Any]:
         "dangerous": action.dangerous,
         "serial": action.serial,
         "untested": action.untested,
-        "params": [
-            {
-                "name": p.name,
-                "label": p.label,
-                "type": p.type,
-                "required": p.required,
-                "default": p.default,
-                "placeholder": p.placeholder,
-                "help": p.help,
-                "options": p.options,
-            }
-            for p in action.params
-        ],
+        "params": params,
     }
 
 
