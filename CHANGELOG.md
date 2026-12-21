@@ -8,12 +8,24 @@ This changelog covers the independent Tikpilot² release line.
 
 - Added configurable Docker host binding and a startup warning when
   `ADMIN_NETWORKS` is empty.
+- Added a Backups & updates settings tab for preferred `.backup`/`.rsc`
+  formats and independent sensitive-export controls.
+- Added an About section with project credits and a direct changelog link.
 
 ### Changed
 
 - Docker now requires an explicit bootstrap password, binds to localhost by
   default, and runs the application as a non-root user.
 - Documented ownership requirements and migration steps for Docker data mounts.
+- Backup and update settings now share one save action. When
+  `allow-sensitive` is enabled, `show-sensitive` is preselected for the
+  corresponding operation and can be cleared per run; it is disabled by
+  default.
+
+### Removed
+
+- Removed obsolete and redundant test checks while retaining security,
+  permission, migration, and behavior coverage.
 
 ## 1.1.2 — Backup policy and retention
 

@@ -1511,6 +1511,7 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 /* Keep the heading fixed while the table scrolls. */
 .grid.pair > .panel > h2,
 .grid.pair > .panel > .panel-body { flex: 0 0 auto; }
+
 /* min-height:0 lets the flex item shrink below its content size so its
    scrollbar can appear. */
 .grid.pair > .panel > .table-wrap {
@@ -1546,6 +1547,8 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 }
 .pref-group { margin-bottom: 18px; break-inside: avoid; }
 .pref-group .field { max-width: 520px; }
+.settings-operation-panel .pref-columns { grid-template-columns: 1fr; }
+.settings-operation-panel .pref-group .field { max-width: none; }
 
 /* Transparent full-height chart hit areas let the browser show the <title>
    tooltip; the fill indicates which time interval is under the pointer. */

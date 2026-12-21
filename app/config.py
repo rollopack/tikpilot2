@@ -128,6 +128,25 @@ class Settings:
             transport = "auto"
         self.backup_transport: str = transport
 
+        # Preferred formats in the panel's backup and upgrade forms. These
+        # are defaults only: each operation can still choose another format.
+        self.backup_default_binary: bool = os.getenv(
+            "BACKUP_DEFAULT_BINARY", "1").strip() not in ("0", "false", "no")
+        self.backup_default_export: bool = os.getenv(
+            "BACKUP_DEFAULT_EXPORT", "1").strip() not in ("0", "false", "no")
+        self.update_default_binary: bool = os.getenv(
+            "UPDATE_DEFAULT_BINARY", "1").strip() not in ("0", "false", "no")
+        self.update_default_export: bool = os.getenv(
+            "UPDATE_DEFAULT_EXPORT", "1").strip() not in ("0", "false", "no")
+        # These switches permit sensitive exports and preselect show-sensitive
+        # on each operation form. Keep them disabled unless explicitly needed.
+        # Disabled by default: when enabled, the per-operation checkbox is
+        # preselected and the export can contain passwords in plain text.
+        self.backup_allow_sensitive: bool = os.getenv(
+            "BACKUP_ALLOW_SENSITIVE", "0").strip() not in ("0", "false", "no")
+        self.update_allow_sensitive: bool = os.getenv(
+            "UPDATE_ALLOW_SENSITIVE", "0").strip() not in ("0", "false", "no")
+
         # Ожидание устройства после перезагрузки (обновление RouterOS)
         self.reboot_initial_delay: int = _int_env("REBOOT_INITIAL_DELAY", 20)
         self.reboot_probe_interval: int = _int_env("REBOOT_PROBE_INTERVAL", 10)

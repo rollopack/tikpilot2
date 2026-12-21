@@ -187,11 +187,11 @@ def test_new_device_form_defaults_to_api_ssl(client):
     assert "$('#device-form [name=use_ssl]').checked = true;" in script
 
 
-def test_backup_schedule_sensitive_option_is_unchecked_by_default(client):
+def test_backup_schedule_sensitive_option_is_hidden_by_default(client):
     page = client.get("/backups").text
 
-    assert '<input type="checkbox" id="r-sensitive">' in page
-    assert "show_sensitive: document.getElementById('r-sensitive').checked" in page
+    assert 'id="r-sensitive"' not in page
+    assert "show_sensitive: sensitive ? sensitive.checked : false" in page
 
 
 # ----------------------------------------------------------- RouterOS API
@@ -1535,15 +1535,108 @@ def test_check_updates_explains_newer_than_channel(client, router):
     assert "would be a downgrade" in item["result"]
 
 
-def test_upgrade_backup_defaults_preserve_both_formats_and_opt_out_of_secrets(client):
-    """The upgrade form defaults to both formats without plaintext secrets."""
+def test_upgrade_backup_defaults_hide_sensitive_option_when_not_allowed(client):
+    """Sensitive exports are unavailable until explicitly allowed in settings."""
     actions = client.get("/api/actions").json()
     upgrade = next(action for action in actions if action["name"] == "upgrade_ros")
     params = {param["name"]: param for param in upgrade["params"]}
 
     assert params["do_binary"]["default"] == "1"
     assert params["do_export"]["default"] == "1"
-    assert params["show_sensitive"]["default"] in ("", "0")
+    assert "show_sensitive" not in params
+
+
+def test_backup_preferences_control_action_defaults_and_sensitive_options(client):
+    """Saved operation preferences set preferred formats and gate sensitive exports."""
+    from app.config import settings
+
+    page = client.get("/settings/operations").text
+    assert page.count('action="/settings/prefs"') == 1
+    response = client.post("/settings/prefs", data={
+        "tab": "operations",
+        "pref_group": ["Backups", "Updates"],
+        "BACKUP_DEFAULT_BINARY": "",
+        "BACKUP_DEFAULT_EXPORT": "1",
+        "BACKUP_ALLOW_SENSITIVE": "1",
+        "UPDATE_DEFAULT_BINARY": "1",
+        "UPDATE_DEFAULT_EXPORT": "",
+        "UPDATE_ALLOW_SENSITIVE": "1",
+    })
+
+    assert response.status_code == 200
+    assert settings.backup_default_binary is False
+    assert settings.backup_default_export is True
+    assert settings.update_default_binary is True
+    assert settings.update_default_export is False
+    assert settings.backup_allow_sensitive is True
+    assert settings.update_allow_sensitive is True
+
+    from app import prefs
+    prefs.apply()
+    settings_page = client.get("/settings/operations").text
+    backup_allow = settings_page.split(
+        'name="BACKUP_ALLOW_SENSITIVE"', 1)[1].split(">", 1)[0]
+    update_allow = settings_page.split(
+        'name="UPDATE_ALLOW_SENSITIVE"', 1)[1].split(">", 1)[0]
+    assert "checked" in backup_allow
+    assert "checked" in update_allow
+
+    schedule_page = client.get("/backups").text
+    binary_checkbox = schedule_page.split('id="r-binary"', 1)[1].split(">", 1)[0]
+    export_checkbox = schedule_page.split('id="r-export"', 1)[1].split(">", 1)[0]
+    assert "checked" not in binary_checkbox
+    assert "checked" in export_checkbox
+    sensitive_checkbox = schedule_page.split('id="r-sensitive"', 1)[1].split(">", 1)[0]
+    assert "checked" in sensitive_checkbox
+
+    actions = client.get("/api/actions").json()
+    by_name = {action["name"]: action for action in actions}
+    backup = {param["name"]: param for param in by_name["backup"]["params"]}
+    upgrade = {param["name"]: param for param in by_name["upgrade_ros"]["params"]}
+    assert backup["do_binary"]["default"] == ""
+    assert backup["do_export"]["default"] == "1"
+    assert backup["show_sensitive"]["default"] == "1"
+    assert upgrade["do_binary"]["default"] == "1"
+    assert upgrade["do_export"]["default"] == ""
+    assert upgrade["show_sensitive"]["default"] == "1"
+    prefs.reset("admin")
+
+
+def test_operations_settings_are_separate(client):
+    """Backup and update preferences render in separate cards."""
+    page = client.get("/settings/operations").text
+    assert "<h2>Backups</h2>" in page
+    assert "<h2>Updates</h2>" in page
+    assert page.index("<h2>Backups</h2>") < page.index("<h2>Updates</h2>")
+
+
+def test_disabled_sensitive_export_is_rejected_by_job_api(client, router, monkeypatch):
+    """Hidden sensitive-export controls cannot be enabled by a forged request."""
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "backup_allow_sensitive", False)
+    monkeypatch.setattr(settings, "update_allow_sensitive", False)
+    page = client.get("/backups")
+    assert page.status_code == 200
+    assert 'id="r-sensitive"' not in page.text
+
+    schedule = client.post("/api/backup-schedules", json={
+        "target": "all",
+        "at_time": "03:00",
+        "show_sensitive": True,
+    })
+    assert schedule.status_code == 400
+    assert "sensitive" in schedule.json()["error"].lower()
+
+    device_id = _add_device(client, router, "sensitive-policy")
+    for action in ("backup", "upgrade_ros"):
+        response = client.post("/api/jobs", json={
+            "action": action,
+            "device_ids": [device_id],
+            "params": {"show_sensitive": "1"},
+        })
+        assert response.status_code == 400, response.text
+        assert "sensitive" in response.json()["error"].lower()
 
 
 def test_upgrade_rejects_empty_backup_selection_before_queueing(client, router):
@@ -1623,6 +1716,7 @@ def test_upgrade_aborts_when_sensitive_export_is_not_supported(client, router, m
     from app.config import settings
 
     monkeypatch.setattr(settings, "backup_transport", "ftp")
+    monkeypatch.setattr(settings, "update_allow_sensitive", True)
     router.latest_version = "7.20.1"
     original = router._handle
 
@@ -3030,6 +3124,16 @@ def test_settings_are_split_into_tabs(client):
     from app import prefs
 
     assert {field.group for field in prefs.FIELDS} == seen
+
+
+def test_system_settings_about_includes_credits_and_release_notes(client):
+    """The About section retains project credits and links to the changelog."""
+    page = client.get("/settings/system")
+
+    assert page.status_code == 200
+    assert "Tikpilot by maximdr86" in page.text
+    assert "WireGuard Peer Manager" in page.text
+    assert 'href="https://github.com/rollopack/tikpilot2/blob/main/CHANGELOG.md"' in page.text
 
 
 def test_saving_one_tab_does_not_switch_off_the_others(client):
@@ -10891,12 +10995,14 @@ def test_manual_panel_archives_wait_for_the_next_scheduled_prune(
     assert "tikpilot-panel-20260102-000000.tar.gz" in retained
 
 
-def test_schedule_can_include_sensitive_export(client, router):
+def test_schedule_can_include_sensitive_export(client, router, monkeypatch):
     """An explicitly opted-in scheduled rule passes show-sensitive to export."""
     import json
 
     from app.database import execute, query_one
+    from app.config import settings
 
+    monkeypatch.setattr(settings, "backup_allow_sensitive", True)
     device_id = _add_device(client, router, "sched-sensitive")
     response = client.post("/api/backup-schedules", json={
         "target": "all", "at_time": "03:00", "keep": 3,

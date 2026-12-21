@@ -301,14 +301,19 @@ includa valori riservati.
 
 ## Configurazione e sicurezza
 
-Le impostazioni si trovano in `.env`; la raccolta dati, le soglie e il sistema
-possono essere configurati anche dal pannello. Tra le variabili più usate:
+Le impostazioni si trovano in `.env`; raccolta dati, backup e aggiornamenti,
+soglie e sistema possono essere configurati anche dal pannello. Tra le variabili
+più usate:
 
 | Variabile | Predefinito | Funzione |
 |---|---:|---|
 | `DEFAULT_LANG` | `en` | Lingua iniziale dell’interfaccia: `en` o `it` |
 | `DATA_DIR` | `./data` | Database, chiavi di cifratura e backup |
 | `BACKUP_TRANSPORT` | `auto` | Trasporto backup: SFTP con fallback FTP, `sftp` o `ftp` |
+| `BACKUP_DEFAULT_BINARY` / `BACKUP_DEFAULT_EXPORT` | `1` / `1` | Formati preselezionati per i backup manuali e pianificati |
+| `BACKUP_ALLOW_SENSITIVE` | `0` | Consente e preseleziona i valori sensibili nei backup; deselezionare l'opzione dell'operazione per escludere le password |
+| `UPDATE_DEFAULT_BINARY` / `UPDATE_DEFAULT_EXPORT` | `1` / `1` | Formati preselezionati per i backup prima degli aggiornamenti |
+| `UPDATE_ALLOW_SENSITIVE` | `0` | Consente e preseleziona i valori sensibili negli export pre-aggiornamento; deselezionare l'opzione dell'operazione per escludere le password |
 | `MONITOR_ENABLED` | `1` | Monitoraggio disponibilità |
 | `UPDATE_CHECK` | `0` | Controllo facoltativo di nuove release |
 | `ADMIN_NETWORKS` | vuoto | Reti autorizzate ad accedere al pannello |

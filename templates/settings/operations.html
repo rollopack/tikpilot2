@@ -1,0 +1,35 @@
+{% extends "settings/layout.html" %}
+{% block tab_body %}
+{% if can("users.manage") %}
+<form method="post" action="/settings/prefs">
+    <input type="hidden" name="tab" value="{{ tab }}">
+{% endif %}
+{% for section in pref_groups %}
+<div class="panel settings-operation-panel">
+    <h2>{{ section.name | t }}</h2>
+    <div class="panel-body">
+        {% if can("users.manage") %}
+        <input type="hidden" name="pref_group" value="{{ section.name }}">
+        {% endif %}
+        {% if section.name == "Backups" %}
+        <p class="hint">{{ _("Choose the preferred formats for manual and scheduled backups. When allow-sensitive is on, show-sensitive is selected by default; clear it for any backup that must not contain passwords.") }}</p>
+        {% else %}
+        <p class="hint">{{ _("Choose the preferred formats for backups taken before RouterOS updates. When allow-sensitive is on, show-sensitive is selected by default; clear it for any backup that must not contain passwords.") }}</p>
+        {% endif %}
+        {% if can("users.manage") %}
+            {% with pref_groups=[section], pref_fields_only=true %}
+                {% include "partials/prefs_form.html" %}
+            {% endwith %}
+        {% else %}
+            <div class="alert">
+                Ask an administrator with user-management permission to change these settings.
+            </div>
+        {% endif %}
+    </div>
+</div>
+{% endfor %}
+{% if can("users.manage") %}
+    <button class="btn primary" type="submit">Save settings</button>
+</form>
+{% endif %}
+{% endblock %}
