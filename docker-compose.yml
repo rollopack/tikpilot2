@@ -5,9 +5,9 @@ services:
     container_name: tikpilot2
     restart: unless-stopped
     ports:
-      # Host port on the left, container port on the right. Keep the container
-      # port unchanged; choose any host port, for example "6060:8080".
-      - "8080:8080"
+      # Bind locally by default; set DOCKER_BIND_ADDRESS=0.0.0.0 only when
+      # external access is intended and appropriately restricted.
+      - "${DOCKER_BIND_ADDRESS:-127.0.0.1}:${DOCKER_PORT:-8080}:8080"
     # Pass all settings from the adjacent .env file into the container.
     # Without env_file, only the variables listed below would be passed;
     # this would omit settings such as ADMIN_NETWORKS and LATENCY_TARGETS.
@@ -35,7 +35,9 @@ services:
       DATA_DIR: /data
       # The administrator account is created only on first startup.
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
-      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-admin}
+      # A password is mandatory for a new installation; this does not change
+      # credentials already stored in an existing database.
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
       # Missing keys are generated automatically in /data.
       SECRET_KEY: ${SECRET_KEY:-}
       FERNET_KEY: ${FERNET_KEY:-}

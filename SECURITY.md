@@ -46,8 +46,13 @@ vulnerabilities, but do argue with the reasoning if you think it is wrong.
   capabilities and a scope of devices. If you find a way to act outside your
   scope or to run an action you were not granted, that **is** a security report
   and a welcome one.
-* **The default credentials are `admin` / `admin`.** The installer generates a
-  random password, the Docker path does not. The UI nags until it is changed.
+* **Set a unique administrator password.** The installer generates one, and
+  Docker Compose now requires `ADMIN_PASSWORD` before startup. Direct application
+  runs still use `admin` / `admin` unless configured otherwise. Existing account
+  passwords are stored in the database and are not changed by editing `.env`.
+* **Docker binds to localhost by default and runs as UID/GID `10001`.** If
+  `ADMIN_NETWORKS` is empty, access remains unrestricted for compatibility and
+  the application logs a warning; configure trusted CIDRs when possible.
 
 ## Deployment advice
 

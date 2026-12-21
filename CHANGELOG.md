@@ -2,6 +2,19 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.0 — Docker security hardening
+
+### Added
+
+- Added configurable Docker host binding and a startup warning when
+  `ADMIN_NETWORKS` is empty.
+
+### Changed
+
+- Docker now requires an explicit bootstrap password, binds to localhost by
+  default, and runs the application as a non-root user.
+- Documented ownership requirements and migration steps for Docker data mounts.
+
 ## 1.1.2 — Backup policy and retention
 
 ### Added

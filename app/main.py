@@ -59,6 +59,16 @@ def _self_check() -> None:
         log.error("=" * 70)
 
 
+def _warn_if_admin_networks_unrestricted() -> None:
+    """Warn clearly when the panel has no network-level access restriction."""
+    if not settings.admin_networks:
+        log.warning(
+            "ADMIN_NETWORKS is empty: administrative routes are accessible from "
+            "any reachable network. Set ADMIN_NETWORKS to trusted CIDRs; public "
+            "status pages remain accessible."
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize the database and background workers; stop them on shutdown."""
@@ -99,6 +109,7 @@ async def lifespan(_app: FastAPI):
     # panel then refuses access because it only trusts the old network. Warn at
     # startup, rather than making the operator search everywhere except for the
     # setting they configured earlier.
+    _warn_if_admin_networks_unrestricted()
     if settings.admin_networks:
         from .netguard import allowed
 

@@ -220,11 +220,38 @@ raggiungere i router via RouterOS API e, per le funzioni corrispondenti, via SSH
 git clone https://github.com/rollopack/tikpilot2.git
 cd tikpilot2
 cp .env.example .env
+# Modifica .env e imposta una ADMIN_PASSWORD univoca e robusta.
+mkdir -p data
+sudo chown 10001:10001 data
 docker compose up -d --build
 ```
 
-Apri `http://indirizzo-server:8080`. Al primo accesso usa `admin` / `admin` e
-cambia subito la password. Le impostazioni sono nel file `.env` sul server.
+Per impostazione predefinita Docker pubblica la porta solo su
+`127.0.0.1:8080`, non su tutte le interfacce. Apri `http://127.0.0.1:8080`
+localmente oppure configura un reverse proxy sullo stesso server. Per
+pubblicare direttamente su un'altra interfaccia, imposta `DOCKER_BIND_ADDRESS`
+e `DOCKER_PORT` in `.env`; limita l'accesso amministrativo con
+`ADMIN_NETWORKS` (per esempio `ADMIN_NETWORKS=10.20.0.0/16`). Se
+`ADMIN_NETWORKS` è vuoto, l'accesso resta invariato ma l'applicazione mostra un
+avviso evidente nei log: tutte le reti che raggiungono la porta possono
+raggiungere le pagine amministrative.
+
+Il container usa UID/GID `10001`. Prima di aggiornare un'installazione Docker
+esistente, arrestala e assegna la directory dati a quell'utente:
+
+```bash
+docker compose down
+sudo chown -R 10001:10001 ./data
+docker compose up -d --build
+```
+
+Applica la stessa proprietà alle directory di backup montate separatamente.
+Per una nuova installazione, crea `data/` e assegnala all'UID/GID indicato
+prima del primo avvio, come mostrato nei comandi iniziali.
+`ADMIN_PASSWORD` viene usata solo per creare il primo account e non modifica
+un account già presente. Per un'installazione esistente, cambia la password da
+**Impostazioni → Accesso** e imposta un valore non vuoto in `.env`, necessario
+per avviare Compose.
 
 Per conservare i backup su un disco o NAS dedicato, mantieni il mount predefinito
 `./data:/data` e aggiungi il mount supplementare in un file locale

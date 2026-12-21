@@ -13,6 +13,7 @@ import atexit
 import contextlib
 import datetime as _dt
 import json
+import logging
 import os
 import re
 import shutil
@@ -72,8 +73,9 @@ os.environ.setdefault("ICMP_CHECK_ENABLED", "0")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from app.crypto import decrypt, encrypt, hash_password, verify_password  # noqa: E402
+from app.config import settings  # noqa: E402
 from app.database import query, query_one  # noqa: E402
-from app.main import app  # noqa: E402
+from app.main import _warn_if_admin_networks_unrestricted, app  # noqa: E402
 from app.mikrotik import DeviceError, MikroTik  # noqa: E402
 from tests.fake_router import FakeFtp, FakeRouter  # noqa: E402
 
@@ -114,6 +116,33 @@ def test_admin_password_hashing():
     assert hashed.startswith("$2")
     assert verify_password("qwerty123", hashed)
     assert not verify_password("qwerty124", hashed)
+
+
+def test_empty_admin_networks_logs_security_warning(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "admin_networks", [])
+
+    with caplog.at_level(logging.WARNING):
+        _warn_if_admin_networks_unrestricted()
+
+    assert "ADMIN_NETWORKS is empty" in caplog.text
+    assert "any reachable network" in caplog.text
+
+
+def test_docker_defaults_require_password_and_limit_exposure():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    compose = (root / "docker-compose.yml").read_text(encoding="utf-8")
+    dockerfile = (root / "Dockerfile").read_text(encoding="utf-8")
+    env_example = (root / ".env.example").read_text(encoding="utf-8")
+
+    assert "ADMIN_PASSWORD: ${ADMIN_PASSWORD:?" in compose
+    assert "${DOCKER_BIND_ADDRESS:-127.0.0.1}" in compose
+    assert "USER 10001:10001" in dockerfile
+    assert "chown -R 10001:10001 /data" in dockerfile
+    assert "# ADMIN_PASSWORD=" in env_example
+    assert "\nADMIN_PASSWORD=\n" not in env_example
+    assert "ADMIN_PASSWORD=admin" not in env_example
 
 
 # ------------------------------------------------------------------- доступ
