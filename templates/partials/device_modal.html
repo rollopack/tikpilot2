@@ -119,11 +119,10 @@
                     <input type="checkbox" id="d-ssl" name="use_ssl" value="1" checked>
                     <label for="d-ssl">Use API-SSL (port 8729)</label>
                 </div>
-                {# Подпись объясняет последствия, а не механику. Прежняя
-                   говорила «участвует в массовых операциях», и по ней нельзя
-                   было догадаться, что именно этой галочкой убирают с точки,
-                   где сняли оборудование, порчу статистики #}
+                {# Explain the operational effect of disabling a site so
+                   removed equipment does not pollute current fleet reports. #}
                 <div class="check">
+                    <input type="hidden" name="enabled" value="0">
                     <input type="checkbox" id="d-enabled" name="enabled" value="1" checked>
                     <label for="d-enabled">Site in service</label>
                 </div>

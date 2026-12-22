@@ -963,7 +963,7 @@ def _migrate_wg_peer_settings(conn: sqlite3.Connection) -> None:
 
 
 def init_db() -> None:
-    """Создать схему и учётную запись администратора при первом запуске."""
+    """Create the schema and the initial administrator account when needed."""
     conn = get_conn()
     with write_lock:
         conn.executescript(SCHEMA)
@@ -977,18 +977,6 @@ def init_db() -> None:
             "INSERT INTO users (username, password_hash, created_at) VALUES (?,?,?)",
             (settings.admin_username, hash_password(settings.admin_password), utcnow()),
         )
-
-    # Задачи, «зависшие» после аварийной остановки процесса, помечаем завершёнными
-    execute(
-        "UPDATE jobs SET status='done', finished_at=? WHERE status='running'",
-        (utcnow(),),
-    )
-    execute(
-        "UPDATE job_items SET status='error', result='Job interrupted by service restart', "
-        "finished_at=? WHERE status IN ('running')",
-        (utcnow(),),
-    )
-
 
 # ------------------------------------------------- кэш состояния устройства
 def _as_bytes(value: Any) -> int:

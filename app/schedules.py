@@ -1,25 +1,23 @@
 """
-Расписание бэкапов: правила «что, когда и сколько хранить».
+Backup schedules: what to back up, when to run, and how many copies to keep.
 
-Правило описывает три вещи:
+Each rule describes three things:
 
-* **что снимать.** Группу устройств, весь парк или архив самой панели;
-* **когда.** Время суток и дни недели. Пустой список дней означает
-  ежедневно;
-* **сколько хранить.** Число последних копий на устройство. Лишние
-  удаляются сразу после отработки правила, вместе с файлами.
+* **What to back up:** a device group, the whole fleet, or a panel archive.
+* **When to run:** a time of day and weekdays. An empty day list means daily.
+* **How many copies to keep:** the newest copies per device. Older copies and
+  their files are removed after the rule runs.
 
-Расчёт времени живёт здесь и не трогает ни базу, ни диск, поэтому его
-можно проверить тестами на любую дату, не дожидаясь трёх часов ночи.
+Time calculations live here and do not access the database or disk, so tests
+can verify any date without waiting for the scheduled hour.
 
-Про часовые пояса
------------------
+Time zones
+----------
 
-Человек задаёт время так, как смотрит на часы: «03:00». Хранится оно
-тоже строкой «03:00», а в UTC переводится только момент следующего
-запуска. Обратный порядок, когда в базу кладут переведённое время,
-ломается дважды в год: правило, поставленное на 03:00 летом, зимой
-срабатывало бы в 02:00 или в 04:00.
+People enter schedule times as they read them on the clock, for example
+“03:00”. The local time is stored unchanged; only the next run instant is
+converted to UTC. Storing the converted time instead would shift schedules by
+an hour when daylight saving time changes.
 """
 
 from __future__ import annotations
@@ -28,7 +26,7 @@ import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-#: Дни недели: 1 это понедельник, как в ISO. Пусто означает каждый день.
+#: ISO weekdays: 1 is Monday. An empty list means every day.
 DAY_NAMES = {
     1: "Mon", 2: "Tue", 3: "Wed", 4: "Thu", 5: "Fri", 6: "Sat", 7: "Sun",
 }
@@ -37,7 +35,7 @@ _TIME = re.compile(r"^\s*(\d{1,2})\s*[:.]\s*(\d{1,2})\s*$")
 
 
 def parse_time(value: Any) -> tuple[int, int] | None:
-    """«03:00» → (3, 0). Возвращает None, если время разобрать не удалось."""
+    """Parse a time such as "03:00" into (3, 0), or return None if invalid."""
     found = _TIME.match(str(value or ""))
     if not found:
         return None
@@ -49,14 +47,14 @@ def parse_time(value: Any) -> tuple[int, int] | None:
 
 def parse_days(value: Any) -> list[int]:
     """
-    Строка «1,3,5» в список дней недели. Мусор и повторы отбрасываются.
+    Convert a value such as "1,3,5" to ISO weekdays, dropping invalid entries
+    and duplicates.
 
-    Пустой список это «каждый день», и отдельного значения для него нет
-    намеренно: одно состояние вместо двух, которые надо не перепутать.
+    An empty list means every day. There is intentionally no separate value for
+    that case, avoiding two states that would need to be distinguished.
 
-    Список принимается наравне со строкой: из базы дни приходят строкой
-    «1,3,5», а из JSON массивом. Раньше массив уезжал в `str()` целиком,
-    и от `[1, 3, 5]` выживал ровно один день, средний.
+    Accept lists as well as strings: database values are strings, while JSON
+    requests may contain arrays.
     """
     parts = value if isinstance(value, (list, tuple, set)) else \
         str(value or "").replace(";", ",").split(",")
@@ -69,7 +67,7 @@ def parse_days(value: Any) -> list[int]:
 
 
 def dump_days(days: Iterable[int]) -> str:
-    """Список дней в строку для базы."""
+    """Serialize weekdays for database storage."""
     return ",".join(str(d) for d in sorted(set(days)) if 1 <= d <= 7)
 
 
@@ -85,24 +83,26 @@ def describe_days(days: Iterable[int], lang: str = "en") -> str:
 
 def next_run(at_time: str, days: Iterable[int], after: datetime | None = None) -> str | None:
     """
-    Ближайший момент срабатывания после `after`, строкой UTC для базы.
+    Return the next run after `after` as a UTC string for database storage.
 
-    `after` берётся в местном времени сервера: правило «03:00» означает
-    три часа ночи там, где стоит сервер, а не по Гринвичу.
+    `after` is interpreted in the server's local time: a "03:00" rule means
+    three o'clock where the server is located, not in UTC.
 
-    Возвращает None, если время задано неверно: правило без времени
-    запускать нельзя, и тихо подставлять полночь было бы хуже, чем
-    показать, что расписание не настроено.
+    Return None for an invalid time. A rule without a valid time must not run;
+    silently substituting midnight would hide a misconfigured schedule.
     """
     parsed = parse_time(at_time)
     if parsed is None:
         return None
     hour, minute = parsed
 
-    moment = (after or datetime.now()).astimezone()
+    moment = after or datetime.now()
+    if moment.tzinfo is not None:
+        moment = moment.astimezone().replace(tzinfo=None)
     chosen = sorted(set(int(d) for d in days if 1 <= int(d) <= 7))
 
-    # Максимум восемь шагов: сегодня плюс полная неделя вперёд
+    # Naive candidates are interpreted with the server's local timezone rules
+    # for their own date, so the UTC offset can change across daylight saving.
     candidate = moment.replace(hour=hour, minute=minute, second=0, microsecond=0)
     for _ in range(8):
         if candidate > moment and (not chosen or candidate.isoweekday() in chosen):
@@ -112,7 +112,7 @@ def next_run(at_time: str, days: Iterable[int], after: datetime | None = None) -
 
 
 def is_due(next_run_at: Any, now: datetime | None = None) -> bool:
-    """Пора ли запускать. Пустое значение считается «время не рассчитано»."""
+    """Return whether a scheduled time is due; empty values are not scheduled."""
     text = str(next_run_at or "").strip()
     if not text:
         return False
@@ -123,8 +123,7 @@ def is_due(next_run_at: Any, now: datetime | None = None) -> bool:
     return planned <= (now or datetime.now(timezone.utc))
 
 
-#: Что снимает правило. Отдельные значения, а не «группа или null»:
-#: по строке в базе сразу видно, о чём речь.
+#: Schedule targets use explicit values so the database states what is backed up.
 TARGET_ALL = "all"
 TARGET_GROUP = "group"
 TARGET_PANEL = "panel"

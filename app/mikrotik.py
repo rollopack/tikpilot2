@@ -15,6 +15,7 @@ import re
 import socket
 import ssl
 import time
+import unicodedata
 from contextlib import contextmanager
 from ftplib import FTP, all_errors as FTP_ERRORS
 from pathlib import Path
@@ -919,8 +920,13 @@ def is_newer(candidate: Any, current: Any) -> bool:
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
-def safe_filename(value: str) -> str:
+def safe_filename(value: str, *, transliterate: bool = False) -> str:
     """Convert an arbitrary string to a safe filename."""
+    if transliterate:
+        value = "".join(
+            char for char in unicodedata.normalize("NFKD", value)
+            if not unicodedata.combining(char)
+        )
     cleaned = SAFE_FILENAME_RE.sub("_", value).strip("._-")
     return cleaned or "device"
 

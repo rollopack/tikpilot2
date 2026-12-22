@@ -108,7 +108,7 @@ def prune_backups(device_ids: list[int], keep: int) -> int:
         device_name = device_names.get(device_id)
         if not stored_path.exists() and device_name:
             folder = backup_root / (
-                f"{device_id}-{safe_filename(str(device_name))}"
+                f"{device_id}-{safe_filename(str(device_name), transliterate=True)}"
             )
             fallback = folder / Path(row["filename"]).name
             if not fallback.is_symlink() and fallback.is_file():
@@ -139,7 +139,7 @@ def prune_backups(device_ids: list[int], keep: int) -> int:
         device_name = device_names.get(device_id)
         if not device_name:
             continue
-        safe_name = safe_filename(str(device_name))
+        safe_name = safe_filename(str(device_name), transliterate=True)
         folder_candidate = backup_root / f"{device_id}-{safe_name}"
         if folder_candidate.is_symlink():
             continue

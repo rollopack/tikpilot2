@@ -1,4 +1,4 @@
-"""Раздел «Задачи»: запуск массовых действий, прогресс и история."""
+"""Bulk job execution, progress, and history routes."""
 
 from __future__ import annotations
 
@@ -22,15 +22,14 @@ router = APIRouter()
 # ------------------------------------------------------------------ запуск
 @router.post("/api/jobs")
 async def start_job(request: Request, user=Depends(current_user)):
-    """
-    Поставить массовую задачу в очередь.
+    """Queue a bulk job.
 
-    Тело запроса (JSON):
+    Request body (JSON):
         {
           "action": "reboot",
-          "device_ids": [1,2,3],      # либо
-          "group_id": 4,              # все устройства группы
-          "all": true,                # все устройства
+          "device_ids": [1,2,3],      # or
+          "group_id": 4,              # every device in the group
+          "all": true,                # all devices in scope
           "params": {...}
         }
     """
@@ -93,7 +92,10 @@ async def start_job(request: Request, user=Depends(current_user)):
     # Отложенный запуск это отдельное право. Проверяется здесь, а не только
     # прятанием поля в форме: запрос уходит из браузера, и подделать его
     # ничего не стоит
-    scheduled_at = _parse_schedule(payload.get("scheduled_at"))
+    try:
+        scheduled_at = _parse_schedule(payload.get("scheduled_at"))
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     if scheduled_at and not permissions.has(user, "jobs.schedule"):
         raise Forbidden("You do not have permission to schedule jobs")
 
@@ -124,12 +126,14 @@ def _param_enabled(value: Any) -> bool:
 
 def _parse_schedule(value: Any) -> str | None:
     """
-    Время отложенного запуска из формы → строка UTC для базы.
+    Convert a browser-local scheduled time to a UTC database value.
 
-    Браузер присылает местное время без зоны (формат datetime-local),
-    поэтому переводим его в UTC по часовому поясу сервера.
+    An empty value means immediate execution. Any non-empty value must use a
+    supported datetime-local format and represent a valid calendar date.
     """
-    text = str(value or "").strip()
+    if value is None:
+        return None
+    text = str(value).strip()
     if not text:
         return None
     for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S"):
@@ -138,7 +142,7 @@ def _parse_schedule(value: Any) -> str | None:
         except ValueError:
             continue
         return local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    return None
+    raise ValueError("Enter a valid scheduled date and time")
 
 
 def _resolve_targets(payload: dict[str, Any], user: dict[str, Any]) -> list[int]:
