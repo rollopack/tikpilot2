@@ -153,3 +153,9 @@ logs, or source control.
 
 Check the `success` field, including for application errors returned with HTTP
 `200`, to remain compatible with WireGuard Manager clients.
+
+When the API rejects a request with `426`, the server logs a warning with the
+transport peer, the client IP resolved through trusted proxies, the scheme seen
+by the app, and whether `X-Forwarded-For` and a valid `X-Forwarded-Proto` were
+received. It does not log authorization headers or request bodies. Check the
+service logs with `journalctl -u tikpilot -f` or `docker compose logs -f tikpilot2`.

@@ -10366,6 +10366,28 @@ def test_wireguard_m2m_requires_bearer_and_rejects_server_selector(client, route
     }
 
 
+def test_wireguard_m2m_http_rejection_logs_proxy_diagnostics(client, caplog):
+    with caplog.at_level(logging.WARNING, logger="tikpilot.wireguard_api"):
+        response = client.post(
+            "/src/public-api.php?action=create_peer",
+            headers={
+                "Authorization": "Bearer do-not-log-this-token",
+                "X-Forwarded-For": "192.168.111.10",
+                "X-Forwarded-Proto": "http",
+            },
+            json={"name": "diagnostic-only"},
+        )
+
+    assert response.status_code == 426
+    assert "peer=testclient" in caplog.text
+    assert "client_ip=testclient" in caplog.text
+    assert "scheme=http" in caplog.text
+    assert "forwarded_proto=http" in caplog.text
+    assert "forwarded_for=present" in caplog.text
+    assert "do-not-log-this-token" not in caplog.text
+    assert "diagnostic-only" not in caplog.text
+
+
 def test_wireguard_m2m_is_not_rewritten_by_screenshot_mode(client, router):
     device_id = _wireguard_peer_device(client, router, "wg-m2m-demo")
     token = _wireguard_m2m_token(client, device_id)

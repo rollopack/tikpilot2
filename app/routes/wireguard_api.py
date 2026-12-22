@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from fastapi import APIRouter, Depends, Form, Request
@@ -21,6 +22,7 @@ from ..wireguard_api_tokens import (
 from .deps import render
 from .wireguard_peers import _config_payload, _hub, _interface, _read_state
 
+log = logging.getLogger("tikpilot.wireguard_api")
 router = APIRouter()
 _ACTIONS = (
     "create_peer", "check_peer", "regenerate_peer", "delete_peer", "toggle_peer",
@@ -140,6 +142,24 @@ async def _read_json_body(request: Request) -> dict[str, Any] | JSONResponse:
 async def wireguard_public_api(request: Request):
     """Compatibility endpoint for WireGuard Manager's documented public API."""
     if request.url.scheme != "https":
+        forwarded_proto = request.headers.getlist("x-forwarded-proto")
+        if not forwarded_proto:
+            proto_status = "missing"
+        elif len(forwarded_proto) != 1:
+            proto_status = "ambiguous"
+        else:
+            candidate = forwarded_proto[0].strip().lower()
+            proto_status = candidate if candidate in {"http", "https"} else "invalid"
+        peer = request.client.host if request.client else "unknown"
+        log.warning(
+            "Rejected WireGuard API request not recognized as HTTPS: "
+            "peer=%s client_ip=%s scheme=%s forwarded_for=%s forwarded_proto=%s",
+            peer,
+            client_ip(request) or "unknown",
+            request.url.scheme,
+            "present" if request.headers.getlist("x-forwarded-for") else "missing",
+            proto_status,
+        )
         return _api_error("HTTPS is required.", 426)
     raw_token = bearer_token(request.headers.get("authorization"))
     token = authenticate_token(raw_token or "")
