@@ -982,7 +982,7 @@ def availability_buckets(hours: int = 24, scope: Scope = NO_SCOPE,
         buckets.append({
             "start": start,
             "end": end,
-            "label": start.strftime("%d.%m" if step == 86400 else "%H:%M"),
+            "label": start.strftime("%d/%m/%Y" if step == 86400 else "%H:%M"),
             "percent": percent,
             "down_seconds": int(down),
         })

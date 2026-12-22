@@ -2,6 +2,13 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.3 — Date formatting
+
+### Changed
+
+- Standardized displayed dates across the panel, reports, charts, and event
+  summaries to `dd/mm/yyyy`, retaining time details where shown.
+
 ## 1.2.2 — WireGuard API HTTPS diagnostics
 
 ### Added

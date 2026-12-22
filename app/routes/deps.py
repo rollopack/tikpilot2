@@ -28,19 +28,19 @@ i18n.load_catalogs()
 
 # ------------------------------------------------------------------ фильтры
 def dt_local(value: str | None) -> str:
-    """UTC-строка из БД → локальное время в удобочитаемом виде."""
+    """Format a UTC database timestamp as local date and time."""
     if not value:
         return "—"
     try:
         dt = datetime.strptime(value, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     except (ValueError, TypeError):
         return str(value)
-    return dt.astimezone().strftime("%d.%m.%Y %H:%M:%S")
+    return dt.astimezone().strftime("%d/%m/%Y %H:%M:%S")
 
 
 @pass_context
 def dt_short(ctx: Any, value: str | None) -> str:
-    """То же, но короче — для колонки «последняя проверка»."""
+    """Format a local date and time without seconds."""
     if not value:
         return "—"
     try:
@@ -51,20 +51,16 @@ def dt_short(ctx: Any, value: str | None) -> str:
     lang = ctx.get("lang", i18n.SOURCE_LANG)
     if local.date() == datetime.now().astimezone().date():
         return i18n.translate("today %(p0)s", lang, p0=local.strftime("%H:%M"))
-    return local.strftime("%d.%m %H:%M")
+    return local.strftime("%d/%m/%Y %H:%M")
 
 
 def log_time(value: str | None) -> str:
     """
-    Время строки журнала: часы, минуты и секунды.
+    Format a log timestamp with seconds, and include the date when not today.
 
-    Секунды здесь не педантизм: в журнале роутера события идут пачками
-    внутри одной минуты, и без секунд не понять их порядок. Дата
-    добавляется только для строк не сегодняшних, иначе она занимает
-    место в каждой строке ради одного и того же числа.
-
-    Формат совпадает с тем, что рисует браузер для новых строк: иначе
-    лента выглядит склеенной из двух разных журналов, что и происходило.
+    Router events can arrive within the same minute, so seconds are needed
+    to determine their order. Omitting today's date avoids repeating the
+    same value in every row.
     """
     if not value:
         return ""
@@ -75,7 +71,7 @@ def log_time(value: str | None) -> str:
     local = dt.astimezone()
     if local.date() == datetime.now().astimezone().date():
         return local.strftime("%H:%M:%S")
-    return local.strftime("%d.%m %H:%M:%S")
+    return local.strftime("%d/%m/%Y %H:%M:%S")
 
 
 @pass_context
