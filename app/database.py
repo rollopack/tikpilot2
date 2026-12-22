@@ -255,6 +255,7 @@ CREATE TABLE IF NOT EXISTS device_network_peers (
     assigned_ip TEXT NOT NULL,
     disabled    INTEGER NOT NULL DEFAULT 0,
     connected   INTEGER NOT NULL DEFAULT 0,
+    uses_psk    INTEGER NOT NULL DEFAULT 0,
     updated_at  TEXT NOT NULL,
     PRIMARY KEY (device_id,interface,peer_id)
 );
@@ -856,6 +857,9 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
     "device_services": [
         ("dynamic", "INTEGER NOT NULL DEFAULT 0"),
     ],
+    "device_network_peers": [
+        ("uses_psk", "INTEGER NOT NULL DEFAULT 0"),
+    ],
     "syslog_rules": [
         # Правило может не только красить, но и прятать строку или
         # отбрасывать её на приёме. Старые правила остаются красящими.
@@ -1074,6 +1078,7 @@ def save_device_network_info(device_id: int, addresses: list[dict[str, Any]],
             assigned_ip,
             int(bool(row.get("disabled"))),
             int(bool(row.get("connected"))),
+            int(bool(row.get("uses_psk"))),
             now,
         ))
 
@@ -1100,7 +1105,7 @@ def save_device_network_info(device_id: int, addresses: list[dict[str, Any]],
             conn.executemany(
                 "INSERT INTO device_network_peers "
                 "(device_id,interface,peer_id,peer_name,assigned_ip,disabled,"
-                "connected,updated_at) VALUES (?,?,?,?,?,?,?,?)",
+                "connected,uses_psk,updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
                 peer_rows,
             )
             conn.commit()

@@ -1,3 +1,3 @@
 """Tikpilot² web interface for managing a fleet of MikroTik devices."""
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"

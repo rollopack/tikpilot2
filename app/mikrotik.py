@@ -328,6 +328,7 @@ class MikroTik:
                     "disabled": disabled,
                     "connected": wireguard_clients.is_connected(
                         str(row.get("last-handshake") or ""), disabled),
+                    "uses_psk": bool(str(row.get("preshared-key") or "").strip()),
                 })
         info["wireguard_peers"] = peers
         return info

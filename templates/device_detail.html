@@ -1,6 +1,18 @@
 {% extends "base.html" %}
 {% block title %}{{ device.name }} · Tikpilot²{% endblock %}
 
+{% macro psk_indicator(label) -%}
+<span class="wg-peer-psk-indicator" role="img"
+      aria-label="{{ label }}" title="{{ label }}">
+    <svg aria-hidden="true" viewBox="0 0 16 16" focusable="false"
+         fill="none" stroke="currentColor" stroke-width="1.4"
+         stroke-linecap="round" stroke-linejoin="round">
+        <path d="M8 1.5 13.5 3.5v4.1c0 3.3-2.2 5.7-5.5 7-3.3-1.3-5.5-3.7-5.5-7V3.5L8 1.5Z"/>
+        <path d="m5.5 7.7 1.7 1.7 3.4-3.5"/>
+    </svg>
+</span>
+{%- endmacro %}
+
 {% block content %}
 {% set action_target_label = _("device “%(p0)s”", p0=(device.name)) %}
 <div class="page-head">
@@ -126,6 +138,11 @@
     <div class="stat">
         <div class="label">Model</div>
         <div class="value" style="font-size:20px">{{ (device.board_name | model_alias) if device.board_name else '—' }}</div>
+        {% if device.architecture %}
+        <div class="small muted" style="margin-top:6px">
+            {{ _("Architecture") }} · <span class="mono">{{ device.architecture }}</span>
+        </div>
+        {% endif %}
     </div>
     <div class="stat">
         <div class="label">Uptime</div>
@@ -154,19 +171,19 @@
             <tbody>
             <tr><td class="muted" style="width:220px">Address</td><td class="mono">{{ device.host }}</td></tr>
             <tr><td class="muted">API port</td><td class="mono">{{ device.api_port }}{% if device.use_ssl %} (SSL){% endif %}</td></tr>
-            <tr><td class="muted">FTP port</td><td class="mono">{{ device.ftp_port }}</td></tr>
-            <tr><td class="muted">SSH port</td><td class="mono">{{ device.ssh_port or 22 }}</td></tr>
+            <tr><td class="muted">{{ _("FTP / SSH") }}</td><td class="mono">{{ device.ftp_port }} / {{ device.ssh_port or 22 }}</td></tr>
             <tr><td class="muted">User</td><td class="mono">{{ device.username }}</td></tr>
-            <tr><td class="muted">Password</td><td class="mono">•••••••• <span class="small muted">(stored encrypted)</span></td></tr>
             <tr><td class="muted">Identity</td><td class="mono">{{ device.identity or '—' }}</td></tr>
-            <tr><td class="muted">Architecture</td><td class="mono">{{ device.architecture or '—' }}</td></tr>
             <tr>
-                <td class="muted">Updates</td>
-                <td class="mono">
-                    {% if not device.latest_version %}—
-                    {% elif update_available %}
-                        version {{ device.latest_version }} available on {{ device.update_channel or '?' }}
-                        <span class="small muted">({{ device.update_status }})</span>
+                <td class="muted">RouterOS</td>
+                <td>
+                    <span class="mono">{{ device.ros_version or '—' }}</span>
+                    <span class="small muted"> · {{ _("channel %(p0)s", p0=(device.update_channel or '?')) }}</span>
+                    {% if update_available %}
+                        <div class="small" style="color:var(--warn);margin-top:4px">
+                            {{ _("RouterOS: %(p0)s available", p0=device.latest_version) }}
+                            <span class="muted">({{ device.update_status }})</span>
+                        </div>
                     {% elif ahead_of_channel %}
                         <span style="color:var(--warn)">installed version is newer than {{ device.latest_version }}
                         in the {{ device.update_channel or '?' }} channel</span>
@@ -174,8 +191,8 @@
                             No update is available. Installing {{ device.latest_version }} would be a downgrade:
                             it cannot be done through the update command and could damage the configuration.
                         </div>
-                    {% else %}
-                        up to date, channel {{ device.update_channel or '?' }}
+                    {% elif device.latest_version %}
+                        <div class="small muted" style="margin-top:4px">{{ _("up to date") }}</div>
                     {% endif %}
                 </td>
             </tr>
@@ -216,12 +233,13 @@
                             </div>
                             <div>
                                 <a href="{{ connection.url }}">{{ connection.peer_name }}</a>
+                                {% set psk_label = _("Uses a pre-shared key (PSK)") %}
                                 {% if connection.disabled %}
-                                    <span class="badge offline">{{ _("disabled") }}</span>
+                                    <span class="badge offline">{{ _("disabled") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
                                 {% elif connection.connected %}
-                                    <span class="badge online">{{ _("connected") }}</span>
+                                    <span class="badge online">{{ _("connected") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
                                 {% else %}
-                                    <span class="badge pending">{{ _("not connected") }}</span>
+                                    <span class="badge pending">{{ _("not connected") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
                                 {% endif %}
                             </div>
                         {% endfor %}
@@ -229,8 +247,12 @@
                 </td>
             </tr>
             {% endif %}
-            <tr><td class="muted">CPU load</td><td class="mono">{{ device.cpu_load or '—' }}{% if device.cpu_load %} %{% endif %}</td></tr>
-            <tr><td class="muted">Free memory</td><td class="mono">{{ device.free_memory | t or '—' }}</td></tr>
+            <tr>
+                <td class="muted">{{ _("CPU / memory") }}</td>
+                <td class="mono">{{ device.cpu_load or '—' }}{% if device.cpu_load %} %{% endif %}
+                    · {{ device.free_memory | t or '—' }}
+                </td>
+            </tr>
             <tr><td class="muted">Last checked</td><td>{{ device.last_check | dt }}</td></tr>
             <tr><td class="muted">Last response</td><td>{{ device.last_seen | dt }}</td></tr>
             <tr>
@@ -312,7 +334,7 @@
                         {# Use the same name priority as the Clients page:
                            panel label, router comment, then device hostname. #}
                         {% set title = c.label or c.comment or c.hostname %}
-                         <strong>{{ title or ('no name' | t) }}</strong>
+                         {% if title %}<strong>{{ title }}</strong>{% endif %}
                          {% if not c.dynamic %}<span class="badge" title="The address is reserved for this MAC">reserved</span>{% endif %}
                         {% if c.vendor %}<div class="small muted">{{ c.vendor | t }}</div>{% endif %}
                         <div class="mono small muted">{{ c.mac }}</div>
@@ -329,7 +351,6 @@
                     <td class="mono nowrap small">{{ c.port or '—' }}</td>
                     <td class="nowrap small muted">
                         {{ c.last_seen | since }}
-                        <div class="small">{{ c.first_seen | dt_short }}<span class="muted"> first seen</span></div>
                     </td>
                 </tr>
             {% endfor %}
@@ -579,8 +600,8 @@
         {% endif %}
         <div class="hint" style="margin-top:10px">
             The uplink is selected automatically from the default route and is
-            always sampled. Values beside each name show the latest receive and
-            transmit rates.
+            always sampled. New interfaces appear after the next full poll.
+            Values beside each name show the latest receive and transmit rates.
         </div>
     </div>
     {% endif %}
@@ -651,7 +672,7 @@
 </div>
 
 <!-- ---------------------------------------------------------------- timeline -->
-<div class="panel">
+<div class="panel device-timeline">
     <h2>Timeline <span class="h2-extra muted">statuses, operations, and backups</span></h2>
     {% if timeline %}
     <div class="table-wrap">
@@ -712,6 +733,16 @@
                                     <use href="#i-download"/>
                                 </svg>
                             </a>
+                            {% if can('backups.delete') %}
+                            <button class="btn sm btn-icon danger" type="button"
+                                    onclick="deleteBackup({{ b.id }})"
+                                    aria-label="{{ _('Delete') }} {{ b.filename.split('/')[-1] }}"
+                                    title="{{ _('Delete') }}">
+                                <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                    <use href="#i-trash"/>
+                                </svg>
+                            </button>
+                            {% endif %}
                         </td>
                     </tr>
                 {% endfor %}
@@ -747,6 +778,14 @@
         }
         try {
             await api(`/api/devices/${deviceId}/rollback/${what}`, { method: 'POST' });
+            window.location.reload();
+        } catch (err) { toast(err.message, 'error'); }
+    }
+
+    async function deleteBackup(id) {
+        if (!confirm(T('Delete the backup file from the server?'))) { return; }
+        try {
+            await api(`/api/backups/${id}/delete`, { method: 'POST' });
             window.location.reload();
         } catch (err) { toast(err.message, 'error'); }
     }
