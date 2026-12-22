@@ -60,26 +60,24 @@ def line_chart(
     peak: bool = False,
 ) -> str:
     """
-    Построить линейный график по нескольким рядам.
+    Build a line chart from multiple data series.
 
-    Пропуски (None) разрывают линию: так видно, что данных не было,
-    а не что значение упало в ноль.
+    Missing values (None) break the line, showing gaps in the data rather
+    than suggesting that the value fell to zero.
 
-    Что здесь сделано ради читаемости, а не ради красоты:
+    Readability choices:
 
-    * **вертикальные линии времени.** Двух подписей по краям мало: на суточном
-      графике невозможно сказать, когда именно был всплеск. Теперь время
-      подписано в нескольких местах, а через график идут тонкие линии;
-    * **дата в подписи только там, где сменились сутки.** Иначе «17.08» стоит
-      в каждой подписи и не несёт ничего;
-    * **заливка под линией** (`fill`). На трафике она отвечает на вопрос
-      «когда было больше» быстрее, чем сама линия;
-    * **отметка пика** (`peak`). Максимум подписан значением и временем:
-      это тот единственный факт, который обычно и ищут глазами.
+    * **Vertical time guides.** Two labels at the ends are not enough to
+      locate a spike on a day-long chart, so several times and thin guides
+      are shown.
+    * **Dates only when the day changes.** Repeating the same date on every
+      label adds no information.
+    * **Area fill** (`fill`) makes it easier to see when traffic was higher.
+    * **Peak marker** (`peak`) labels the maximum with its value and time.
 
-    Пропорции не ломаются. Раньше SVG растягивался по ширине панели
-    (`preserveAspectRatio="none"`), и вместе с ним растягивались подписи:
-    на широком мониторе цифры на оси выглядели раздавленными.
+    Preserve the chart proportions. Stretching the SVG to the panel width
+    (`preserveAspectRatio="none"`) also stretched its labels and made the
+    axis text look distorted on wide monitors.
     """
     values = [v for s in series for _, v in s.points if v is not None]
     if not values:
@@ -273,11 +271,10 @@ def _peak_mark(series: list[Series], labels: list[Any], x_of: Any, y_of: Any,
 
 def _time_marks(labels: list[Any], width: int) -> list[tuple[int, str, bool]]:
     """
-    Где ставить подписи времени и что в них писать.
+    Choose positions and labels for the time axis.
 
-    Число подписей считается от ширины: на узком графике шесть подписей
-    сливаются в кашу, на широком четырёх мало. Дата пишется только там,
-    где сменились сутки, и в самой первой подписи.
+    The number of labels depends on width. Include the date on the first
+    label and whenever the day changes.
     """
     if not labels:
         return []
@@ -297,7 +294,7 @@ def _time_marks(labels: list[Any], width: int) -> list[tuple[int, str, bool]]:
         if moment is None:
             marks.append((index, str(labels[index]), False))
             continue
-        day = moment.strftime("%d.%m")
+        day = moment.strftime("%d/%m/%Y")
         with_date = position == 0 or day != previous_day
         previous_day = day
         marks.append((index, f"{day} {moment:%H:%M}" if with_date else f"{moment:%H:%M}",
@@ -445,12 +442,12 @@ def _fmt(value: float) -> str:
 
 
 def _time_label(value: Any) -> str:
-    """Метка времени из БД → «дд.мм чч:мм» в местной зоне."""
+    """Format a UTC database timestamp as a local date and time."""
     try:
         moment = datetime.strptime(str(value), "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     except (TypeError, ValueError):
         return str(value)
-    return moment.astimezone().strftime("%d.%m %H:%M")
+    return moment.astimezone().strftime("%d/%m/%Y %H:%M")
 
 
 def _empty(width: int, height: int, text: str = "No data yet") -> str:

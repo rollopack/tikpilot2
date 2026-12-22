@@ -2954,7 +2954,7 @@ def test_chart_renders_svg_and_breaks_on_gaps():
     assert svg.startswith("<svg")
     # Два отрезка вместо одного — значит пропуск действительно разорвал линию
     assert svg.count("<path") == 2
-    assert "04.08" in svg
+    assert "04/08/2026" in svg
 
 
 # ------------------------------------------------- отложенный запуск задач
@@ -5334,10 +5334,30 @@ def test_rollback_deadline_is_shown_in_local_time(client, router, monkeypatch):
     stamp = "2026-08-08 11:54:05"
     expected = (datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
                 .replace(tzinfo=timezone.utc).astimezone()
-                .strftime("%d.%m.%Y %H:%M:%S"))
+                .strftime("%d/%m/%Y %H:%M:%S"))
     assert actions._local_time(stamp) == expected
     assert actions._local_time("") == ""
     assert actions._local_time("invalid date") == "invalid date"
+
+
+def test_displayed_datetimes_use_day_month_year():
+    from datetime import datetime, timezone
+
+    from app import actions, alerts, charts
+    from app.routes.deps import dt_local, dt_short, log_time
+
+    stamp = "2020-02-03 04:05:06"
+    local = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S").replace(
+        tzinfo=timezone.utc).astimezone()
+    date = local.strftime("%d/%m/%Y")
+
+    assert dt_local(stamp) == f"{date} {local:%H:%M:%S}"
+    assert dt_short({}, stamp) == f"{date} {local:%H:%M}"
+    assert log_time(stamp) == f"{date} {local:%H:%M:%S}"
+    assert actions._local_time(stamp) == f"{date} {local:%H:%M:%S}"
+    assert alerts.clock(stamp) == f"{date} {local:%H:%M}"
+    assert charts._time_label(stamp) == f"{date} {local:%H:%M}"
+    assert charts._time_marks([stamp], 600)[0][1] == f"{date} {local:%H:%M}"
 
 
 def test_job_detail_labels_scheduled_keep_as_copies_per_device(
@@ -6849,6 +6869,7 @@ def test_report_takes_a_date_range_and_ignores_what_happened_after(client, route
 
     page = client.get(f"/monitoring/report?since={since}&until={until}").text
     assert "the selected date range" in page
+    assert re.search(r"\b\d{2}/\d{2}/\d{4} \d{2}:\d{2}\b", page)
 
     # В интервал попал только первый простой, значит час, а не три
     from app.routes.pages import _report_window
@@ -15290,7 +15311,7 @@ def test_chart_marks_time_and_the_peak(client, router):
     # стоит прозрачный столбец с <title>, скрипты для этого не нужны
     assert svg.count('class="chart-hit"') == len(points)
     assert "<title>" in svg
-    assert "16.08 12:00" in svg or "16.08 05:00" in svg
+    assert "16/08/2026 12:00" in svg or "16/08/2026 05:00" in svg
 
 
 def test_traffic_samples_are_averaged_into_even_buckets(client, router):

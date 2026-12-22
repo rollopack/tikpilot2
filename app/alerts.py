@@ -537,12 +537,10 @@ def format_value(metric_key: Any, value: Any, lang: str = "en") -> str:
 
 def clock(value: Any) -> str:
     """
-    Время события по часам сервера: «13:02», а для несегодняшнего
-    «16.08 23:40».
+    Format an event in server-local time, including the date when not today.
 
-    Дата в каждой строке съедала бы место ради одного и того же числа,
-    но сводка приходит и после тихих часов, и после недоступности
-    Телеграма, поэтому у вчерашних событий она обязана быть.
+    Repeating today's date would waste space, but a digest can arrive after
+    quiet hours or a Telegram outage, so older events need their dates.
     """
     moment = _parse(value)
     if moment is None:
@@ -550,7 +548,7 @@ def clock(value: Any) -> str:
     local = moment.astimezone()
     if local.date() == datetime.now().astimezone().date():
         return local.strftime("%H:%M")
-    return local.strftime("%d.%m %H:%M")
+    return local.strftime("%d/%m/%Y %H:%M")
 
 
 def lasted(event: dict[str, Any], lang: str = "en") -> str:

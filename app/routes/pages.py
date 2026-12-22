@@ -649,7 +649,7 @@ async def device_report_page(request: Request, device_id: int, hours: int = 720,
     start = now - timedelta(hours=hours)
 
     def local(moment: datetime) -> str:
-        return moment.astimezone().strftime("%d.%m.%Y %H:%M")
+        return moment.astimezone().strftime("%d/%m/%Y %H:%M")
 
     outages = [{
         "start": local(item["start"]),
@@ -794,7 +794,7 @@ async def availability_report_page(request: Request, hours: int = 720,
     since = now - timedelta(hours=hours)
 
     def local(moment: datetime) -> str:
-        return moment.astimezone().strftime("%d.%m.%Y %H:%M")
+        return moment.astimezone().strftime("%d/%m/%Y %H:%M")
 
     # Точка, заведённая внутри периода, наблюдалась не весь его. Её процент
     # честен только на своём куске, и в таблице это надо пометить, иначе
@@ -907,7 +907,7 @@ async def availability_summary_page(request: Request, hours: int = 720,
     now = edge or datetime.now(timezone.utc)
 
     def local(moment: datetime) -> str:
-        return moment.astimezone().strftime("%d.%m.%Y %H:%M")
+        return moment.astimezone().strftime("%d/%m/%Y %H:%M")
 
     seen = [r for r in rows if r["covered"]]
     average = round(sum(r["uptime_percent"] for r in seen) / len(seen), 2) if seen else 100.0
@@ -1078,7 +1078,7 @@ async def availability_report(request: Request, hours: int = 720,
             str(round(row["down_seconds"] / 3600, 2)).replace(".", ","),
             minutes,
             row["outages"],
-            watched.astimezone().strftime("%d.%m.%Y %H:%M") if watched else "",
+            watched.astimezone().strftime("%d/%m/%Y %H:%M") if watched else "",
             row["covered"],
             row.get("operator") or "",
         ])

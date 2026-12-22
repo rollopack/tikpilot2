@@ -895,7 +895,7 @@ def _local_time(value: Any) -> str:
         moment = datetime.strptime(text, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
     except ValueError:
         return text
-    return moment.astimezone().strftime("%d.%m.%Y %H:%M:%S")
+    return moment.astimezone().strftime("%d/%m/%Y %H:%M:%S")
 
 
 def _panel_confirms(params: dict[str, Any]) -> bool:
