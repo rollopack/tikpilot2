@@ -2,6 +2,13 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.2 — WireGuard API HTTPS diagnostics
+
+### Added
+
+- Added server-side diagnostics for WireGuard API requests rejected as
+  non-HTTPS, without logging bearer tokens or request bodies.
+
 ## 1.2.1 — Device detail improvements
 
 ### Added
