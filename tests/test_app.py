@@ -187,11 +187,53 @@ def test_new_device_form_defaults_to_api_ssl(client):
     assert "$('#device-form [name=use_ssl]').checked = true;" in script
 
 
+def test_device_form_submits_explicit_disabled_value(client):
+    page = client.get("/devices").text
+
+    assert '<input type="hidden" name="enabled" value="0">' in page
+
+
+def test_device_form_hidden_checkbox_value_maps_to_enabled_state(client, router):
+    from urllib.parse import urlencode
+
+    from app.database import query_one
+
+    for name, submitted_values, expected in (
+        ("form-disabled", ["0"], 0),
+        ("form-enabled", ["0", "1"], 1),
+    ):
+        fields = [
+            ("name", name),
+            ("host", "127.0.0.1"),
+            ("api_port", str(router.port)),
+            ("ftp_port", "21"),
+            ("username", "tikpilot"),
+        ]
+        fields.extend(("enabled", value) for value in submitted_values)
+        response = client.post(
+            "/api/devices",
+            content=urlencode(fields),
+            headers={"content-type": "application/x-www-form-urlencoded"},
+        )
+
+        assert response.status_code == 200, response.text
+        device_id = response.json()["id"]
+        assert query_one(
+            "SELECT enabled FROM devices WHERE id = ?", (device_id,)
+        )["enabled"] == expected
+
+
 def test_backup_schedule_sensitive_option_is_hidden_by_default(client):
     page = client.get("/backups").text
 
     assert 'id="r-sensitive"' not in page
     assert "show_sensitive: sensitive ? sensitive.checked : false" in page
+
+
+def test_backup_schedule_form_prompts_for_a_selected_format(client):
+    page = client.get("/backups").text
+
+    assert "Select at least one backup format" in page
 
 
 # ----------------------------------------------------------- RouterOS API
@@ -444,6 +486,187 @@ def test_job_routes_validate_targets_and_missing_jobs(client):
     missing = client.get("/api/jobs/999999")
     assert missing.status_code == 404
     assert missing.json()["error"]
+
+
+def test_job_and_items_are_not_visible_until_queue_insert_commits(
+    client, router, monkeypatch,
+):
+    from threading import Event, Thread
+
+    from app import worker
+
+    device_id = _add_device(client, router, "atomic-queue")
+    insert_started = Event()
+    allow_insert = Event()
+    errors = []
+    original_execute_many = worker.execute_many
+
+    def pause_item_insert(sql, values):
+        insert_started.set()
+        if not allow_insert.wait(timeout=5):
+            raise TimeoutError("test did not release the item insert")
+        return original_execute_many(sql, values)
+
+    def create():
+        try:
+            worker.create_job(
+                "check", [device_id], {}, "phase1-atomic",
+                scheduled_at="2099-01-01 00:00:00",
+            )
+        except Exception as exc:  # surfaced in the test thread below
+            errors.append(exc)
+
+    monkeypatch.setattr(worker, "execute_many", pause_item_insert)
+    thread = Thread(target=create)
+    thread.start()
+    try:
+        assert insert_started.wait(timeout=5)
+        assert query_one(
+            "SELECT id FROM jobs WHERE username = ?", ("phase1-atomic",)
+        ) is None
+    finally:
+        allow_insert.set()
+        thread.join(timeout=5)
+
+    assert not thread.is_alive()
+    assert not errors
+    job = query_one("SELECT * FROM jobs WHERE username = ?", ("phase1-atomic",))
+    assert job is not None
+    assert query_one(
+        "SELECT COUNT(*) AS count FROM job_items WHERE job_id = ?", (job["id"],)
+    )["count"] == 1
+
+
+def test_failed_item_insert_rolls_back_job_creation(client, router, monkeypatch):
+    from app import worker
+
+    device_id = _add_device(client, router, "failed-atomic-queue")
+
+    def fail_item_insert(*_args):
+        raise RuntimeError("synthetic insert failure")
+
+    monkeypatch.setattr(worker, "execute_many", fail_item_insert)
+
+    with pytest.raises(RuntimeError, match="synthetic insert failure"):
+        worker.create_job(
+            "check", [device_id], {}, "phase1-rollback",
+            scheduled_at="2099-01-01 00:00:00",
+        )
+
+    assert query_one(
+        "SELECT id FROM jobs WHERE username = ?", ("phase1-rollback",)
+    ) is None
+
+
+def test_cancelled_pending_job_cannot_be_claimed_again(client, router):
+    from app import worker
+
+    device_id = _add_device(client, router, "cancel-claim")
+    job_id = worker.create_job(
+        "check", [device_id], {}, "phase1-cancel",
+        scheduled_at="2099-01-01 00:00:00",
+    )
+
+    worker.cancel_job(job_id)
+    worker._run_job(job_id)
+
+    job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    item = query_one("SELECT * FROM job_items WHERE job_id = ?", (job_id,))
+    assert job["status"] == "cancelled"
+    assert job["done"] == job["total"] == 1
+    assert item["status"] == "skipped"
+
+
+def test_job_is_claimed_only_once(client, router, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Lock
+
+    from app import worker
+
+    device_id = _add_device(client, router, "single-claim")
+    job_id = worker.create_job(
+        "check", [device_id], {}, "phase1-claim",
+        scheduled_at="2099-01-01 00:00:00",
+    )
+    calls = []
+    calls_lock = Lock()
+
+    def count_item(*_args):
+        with calls_lock:
+            calls.append(True)
+
+    monkeypatch.setattr(worker, "_run_item", count_item)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(worker._run_job, (job_id, job_id)))
+
+    assert len(calls) == 1
+
+
+def test_disabled_device_is_skipped_when_queued_job_runs(client, router, monkeypatch):
+    from unittest.mock import Mock
+
+    from app import worker
+    from app.database import execute
+
+    device_id = _add_device(client, router, "disabled-before-run")
+    job_id = worker.create_job(
+        "check", [device_id], {}, "phase1-disabled",
+        scheduled_at="2099-01-01 00:00:00",
+    )
+    execute("UPDATE devices SET enabled = 0 WHERE id = ?", (device_id,))
+    borrow = Mock(side_effect=AssertionError("disabled device must not connect"))
+    monkeypatch.setattr(worker.sessions.pool, "borrow", borrow)
+
+    worker._run_job(job_id)
+
+    job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    item = query_one("SELECT * FROM job_items WHERE job_id = ?", (job_id,))
+    borrow.assert_not_called()
+    assert job["done"] == job["total"] == 1
+    assert job["fail_count"] == 0
+    assert item["status"] == "skipped"
+    assert "disabled" in item["result"].lower()
+
+
+def test_startup_reconciles_interrupted_job_items_and_counters(client, router):
+    from app import worker
+    from app.database import execute
+
+    device_ids = [
+        _add_device(client, router, f"interrupted-{index}")
+        for index in range(3)
+    ]
+    job_id = worker.create_job(
+        "check", device_ids, {}, "phase1-recovery",
+        scheduled_at="2099-01-01 00:00:00",
+    )
+    items = query(
+        "SELECT id FROM job_items WHERE job_id = ? ORDER BY id", (job_id,)
+    )
+    execute(
+        "UPDATE jobs SET status='running', done=1, ok_count=1 WHERE id = ?",
+        (job_id,),
+    )
+    execute(
+        "UPDATE job_items SET status='ok' WHERE id = ?", (items[0]["id"],)
+    )
+    execute(
+        "UPDATE job_items SET status='running' WHERE id = ?", (items[1]["id"],)
+    )
+
+    worker.recover_interrupted_jobs()
+
+    job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
+    items = query(
+        "SELECT status, result FROM job_items WHERE job_id = ? ORDER BY id",
+        (job_id,),
+    )
+    assert job["status"] == "done"
+    assert job["done"] == job["total"] == 3
+    assert job["ok_count"] == 1
+    assert job["fail_count"] == 2
+    assert [item["status"] for item in items] == ["ok", "error", "error"]
+    assert all("service restart" in item["result"].lower() for item in items[1:])
 
 
 def test_device_form_requires_name_address_and_username(client):
@@ -875,7 +1098,7 @@ def test_backup_downloaded_over_ftp(client, router, monkeypatch):
         router._handle = handle  # type: ignore[method-assign]
 
         r = client.post("/api/devices", data={
-            "name": "backup-rtr", "host": "127.0.0.1", "api_port": str(router.port),
+            "name": "Città 01", "host": "127.0.0.1", "api_port": str(router.port),
             "ftp_port": str(ftp.port), "username": "tikpilot", "password": "s3cret", "enabled": "1",
         })
         device_id = r.json()["id"]
@@ -899,6 +1122,14 @@ def test_backup_downloaded_over_ftp(client, router, monkeypatch):
     rows = query("SELECT * FROM backups WHERE device_id = ? ORDER BY kind", (device_id,))
     assert {r["kind"] for r in rows} == {"binary", "export"}
     assert dict((r["kind"], r["size"]) for r in rows)["binary"] == len(payload_backup)
+    assert all(
+        row["filename"].rsplit("/", 1)[-1].startswith("Citta_01_")
+        for row in rows
+    )
+    assert all(
+        row["filename"].split("/", 1)[0] == f"{device_id}-Citta_01"
+        for row in rows
+    )
 
     # Файлы действительно лежат на диске и отдаются по ссылке «Скачать»
     from app.config import settings
@@ -1212,7 +1443,8 @@ def test_scheduled_retention_prunes_successful_devices_only(
     from app.config import settings
     from app.database import execute, query, query_one, utcnow
 
-    successful_device = _add_device(client, router, "retention-success")
+    successful_name = "Città 01"
+    successful_device = _add_device(client, router, successful_name)
     failed_device = _add_device(client, router, "retention-failed")
     response = client.post("/api/backup-schedules", json={
         "target": "all",
@@ -1234,15 +1466,15 @@ def test_scheduled_retention_prunes_successful_devices_only(
     paths = {}
     orphan_paths = {}
     unrelated_path = None
-    for device_id, name, old_job_id, current_kind in (
-        (successful_device, "retention-success", 501, "export"),
-        (failed_device, "retention-failed", 502, "binary"),
+    for device_id, name, safe_name, old_job_id, current_kind in (
+        (successful_device, successful_name, "Citta_01", 501, "export"),
+        (failed_device, "retention-failed", "retention-failed", 502, "binary"),
     ):
-        device_dir = settings.backup_dir / f"{device_id}-{name}"
+        device_dir = settings.backup_dir / f"{device_id}-{safe_name}"
         device_dir.mkdir(parents=True, exist_ok=True)
-        old_path = device_dir / f"{name}-old.rsc"
-        current_path = device_dir / f"{name}-current{'.rsc' if current_kind == 'export' else '.backup'}"
-        orphan_path = device_dir / f"{name}_20261201-030000.rsc"
+        old_path = device_dir / f"{safe_name}-old.rsc"
+        current_path = device_dir / f"{safe_name}-current{'.rsc' if current_kind == 'export' else '.backup'}"
+        orphan_path = device_dir / f"{safe_name}_20261201-030000.rsc"
         old_path.write_bytes(b"old")
         current_path.write_bytes(b"current")
         orphan_path.write_bytes(b"orphaned legacy backup")
@@ -1289,9 +1521,9 @@ def test_scheduled_retention_prunes_successful_devices_only(
     )
     assert [row["job_id"] for row in successful_rows] == [job_id]
     assert {row["job_id"] for row in failed_rows} == {502, job_id}
-    assert paths["retention-success"][0].exists() is False
+    assert paths[successful_name][0].exists() is False
     assert all(path.exists() for path in paths["retention-failed"])
-    assert orphan_paths["retention-success"].exists() is False
+    assert orphan_paths[successful_name].exists() is False
     assert orphan_paths["retention-failed"].exists()
     assert unrelated_path is not None and unrelated_path.exists()
 
@@ -3050,7 +3282,69 @@ def test_schedule_converts_local_time_to_utc():
 
     assert _parse_schedule("2026-08-04T02:00") == expected
     assert _parse_schedule("") is None
-    assert _parse_schedule("nonsense") is None
+
+
+@pytest.mark.parametrize(
+    "scheduled_at",
+    ["2027-02-30T03:00", "nonsense", 0, False],
+)
+def test_invalid_schedule_input_is_rejected_instead_of_running_immediately(
+    client, router, scheduled_at,
+):
+    device_id = _add_device(client, router, "invalid-schedule")
+    before = query_one("SELECT COUNT(*) AS count FROM jobs")["count"]
+
+    response = client.post("/api/jobs", json={
+        "action": "check",
+        "device_ids": [device_id],
+        "scheduled_at": scheduled_at,
+    })
+
+    assert response.status_code == 400
+    assert response.json()["error"]
+    assert query_one("SELECT COUNT(*) AS count FROM jobs")["count"] == before
+
+
+def test_daily_schedule_keeps_wall_clock_time_across_dst(monkeypatch):
+    from datetime import datetime, timezone
+
+    from app.schedules import next_run
+
+    if not hasattr(time, "tzset"):
+        pytest.skip("The platform does not support changing the local timezone")
+    monkeypatch.setenv("TZ", "Europe/Rome")
+    time.tzset()
+
+    try:
+        cases = (
+            (datetime(2026, 3, 28, 12), datetime(2026, 3, 29, 3)),
+            (datetime(2026, 10, 24, 12), datetime(2026, 10, 25, 3)),
+        )
+        for after, expected_local in cases:
+            result = next_run("03:00", [], after=after)
+            planned = datetime.strptime(
+                result, "%Y-%m-%d %H:%M:%S"
+            ).replace(tzinfo=timezone.utc)
+            assert planned.astimezone().replace(tzinfo=None) == expected_local
+    finally:
+        monkeypatch.undo()
+        time.tzset()
+
+
+def test_backup_schedule_requires_at_least_one_file_format(client):
+    before = query_one("SELECT COUNT(*) AS count FROM backup_schedules")["count"]
+    response = client.post("/api/backup-schedules", json={
+        "target": "all",
+        "at_time": "03:00",
+        "do_binary": False,
+        "do_export": False,
+    })
+
+    assert response.status_code == 400
+    assert response.json()["error"]
+    assert query_one(
+        "SELECT COUNT(*) AS count FROM backup_schedules"
+    )["count"] == before
 
 
 def test_device_timeline_merges_sources(client, router):
@@ -7231,6 +7525,15 @@ def test_panel_update_check_tells_nothing_about_itself(monkeypatch):
     from app import __version__
     assert __version__ not in склеено, "версия уехала в заголовках"
     assert "tikpilot2" == dict(ушло["headers"]).get("User-agent", "").lower()
+
+
+def test_version_file_matches_runtime_version():
+    from pathlib import Path
+
+    from app import __version__
+
+    version_file = Path(__file__).resolve().parent.parent / "VERSION"
+    assert version_file.read_text(encoding="utf-8").strip() == __version__
 
 
 def test_site_taken_out_of_service_stops_spoiling_the_numbers(client, router):

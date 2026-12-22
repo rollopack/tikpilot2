@@ -29,12 +29,14 @@ from .database import (
     execute,
     execute_changes,
     execute_many,
+    get_conn,
     log_audit,
     query,
     query_one,
     save_device_info,
     save_device_update,
     utcnow,
+    write_lock,
 )
 from .mikrotik import DeviceError, MikroTik
 
@@ -111,26 +113,34 @@ def create_job(
     if not devices:
         raise ValueError("The selected devices were not found or are disabled")
 
-    job_id = execute(
-        "INSERT INTO jobs (action, action_label, params_json, username, status, total, "
-        "scheduled_at, schedule_id, created_at) VALUES (?,?,?,?,'pending',?,?,?,?)",
-        (
-            action.name,
-            action.label,
-            json.dumps(params, ensure_ascii=False),
-            username,
-            len(devices),
-            scheduled_at,
-            schedule_id,
-            utcnow(),
-        ),
-    )
-    # Insert items in one batch; this is faster for jobs covering hundreds of devices.
-    execute_many(
-        "INSERT INTO job_items (job_id, device_id, device_name, device_host, status) "
-        "VALUES (?,?,?,?, 'pending')",
-        [(job_id, d["id"], d["name"], d["host"]) for d in devices],
-    )
+    conn = get_conn()
+    with write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            job_id = execute(
+                "INSERT INTO jobs (action, action_label, params_json, username, status, total, "
+                "scheduled_at, schedule_id, created_at) VALUES (?,?,?,?,'pending',?,?,?,?)",
+                (
+                    action.name,
+                    action.label,
+                    json.dumps(params, ensure_ascii=False),
+                    username,
+                    len(devices),
+                    scheduled_at,
+                    schedule_id,
+                    utcnow(),
+                ),
+            )
+            # Keep the job invisible until every device item has been inserted.
+            execute_many(
+                "INSERT INTO job_items (job_id, device_id, device_name, device_host, status) "
+                "VALUES (?,?,?,?, 'pending')",
+                [(job_id, d["id"], d["name"], d["host"]) for d in devices],
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
     notify()
     return job_id
 
@@ -369,11 +379,18 @@ def _schedule_result(schedule_id: int, text: str) -> None:
 
 def _run_job(job_id: int) -> None:
     """Run a whole job by distributing its devices across the worker pool."""
+    claimed = execute_changes(
+        "UPDATE jobs SET status='running', started_at=? "
+        "WHERE id=? AND status='pending' AND cancel_flag=0",
+        (utcnow(), job_id),
+    )
+    if not claimed:
+        return
+
     job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     if job is None:
         return
 
-    execute("UPDATE jobs SET status='running', started_at=? WHERE id=?", (utcnow(), job_id))
     log.info("Job %s “%s”: started, %s devices (started by %s)",
              job_id, job["action_label"], job["total"], job["username"])
 
@@ -496,11 +513,7 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
 
     # Check for cancellation before starting work.
     if _is_cancelled(job_id):
-        execute(
-            "UPDATE job_items SET status='skipped', result='Job cancelled', finished_at=? WHERE id=?",
-            (utcnow(), item_id),
-        )
-        _bump(job_id, ok=False, skipped=True)
+        _skip_pending_item(job_id, item_id, "Job cancelled")
         return
 
     device = query_one("SELECT * FROM devices WHERE id = ?", (item["device_id"],))
@@ -509,10 +522,23 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
         return
 
     device = dict(device)
+    if not device["enabled"]:
+        _skip_pending_item(job_id, item_id, "Device is disabled")
+        return
+
     group = query_one("SELECT name FROM groups WHERE id = ?", (device.get("group_id"),))
     device["group_name"] = group["name"] if group else ""
 
-    execute("UPDATE job_items SET status='running', started_at=? WHERE id=?", (utcnow(), item_id))
+    claimed = execute_changes(
+        "UPDATE job_items SET status='running', started_at=? "
+        "WHERE id=? AND status='pending' "
+        "AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='running' AND cancel_flag=0)",
+        (utcnow(), item_id, job_id),
+    )
+    if not claimed:
+        if _is_cancelled(job_id):
+            _skip_pending_item(job_id, item_id, "Job cancelled")
+        return
 
     status_text = "ok"
     connected = False
@@ -562,6 +588,17 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
     _finish_item(job_id, item_id, status_text, result)
 
 
+def _skip_pending_item(job_id: int, item_id: int, reason: str) -> None:
+    """Skip a pending item once, without advancing progress more than once."""
+    changed = execute_changes(
+        "UPDATE job_items SET status='skipped', result=?, finished_at=? "
+        "WHERE id=? AND status='pending'",
+        (reason, utcnow(), item_id),
+    )
+    if changed:
+        _bump(job_id, ok=False, skipped=True)
+
+
 def _finish_item(job_id: int, item_id: int, status_text: str, result: str) -> None:
     """Store the device result and advance the job counters."""
     # The live console shows one line per device. Make errors more prominent
@@ -588,6 +625,38 @@ def _bump(job_id: int, ok: bool, skipped: bool = False) -> None:
         execute("UPDATE jobs SET done = done + 1, ok_count = ok_count + 1 WHERE id = ?", (job_id,))
     else:
         execute("UPDATE jobs SET done = done + 1, fail_count = fail_count + 1 WHERE id = ?", (job_id,))
+
+
+def recover_interrupted_jobs() -> None:
+    """Mark unfinished items and reconcile counters for jobs interrupted at startup."""
+    conn = get_conn()
+    now = utcnow()
+    with write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            conn.execute(
+                "UPDATE job_items SET status='error', "
+                "result='Job interrupted by service restart', finished_at=? "
+                "WHERE status IN ('pending','running') "
+                "AND job_id IN (SELECT id FROM jobs WHERE status='running')",
+                (now,),
+            )
+            conn.execute(
+                "UPDATE jobs SET "
+                "status=CASE WHEN cancel_flag THEN 'cancelled' ELSE 'done' END, "
+                "finished_at=?, done=total, "
+                "ok_count=MIN(total, (SELECT COUNT(*) FROM job_items "
+                "WHERE job_id=jobs.id AND status='ok')), "
+                "fail_count=MAX(0, total - "
+                "(SELECT COUNT(*) FROM job_items WHERE job_id=jobs.id "
+                "AND status IN ('ok','skipped'))) "
+                "WHERE status='running'",
+                (now,),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
 
 
 # --------------------------------------------------------- state cache

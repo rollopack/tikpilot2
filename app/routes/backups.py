@@ -1,10 +1,4 @@
-"""
-Раздел «Бэкапы»: файлы копий, расписание их снятия и архив всей панели.
-
-Три разные вещи в одном месте намеренно: человек, пришедший сюда за
-бэкапом, должен видеть и то, что копии снимаются сами, и то, что саму
-панель тоже стоит куда-то сохранить.
-"""
+"""Backup file, schedule, and panel archive routes."""
 
 from __future__ import annotations
 
@@ -18,7 +12,7 @@ from .. import configdiff, i18n, panelbackup, permissions, schedules, worker
 from ..auth import Forbidden, client_ip, current_user, require
 from ..config import settings
 from ..database import execute, log_audit, query, query_one, utcnow
-from .deps import pager, render, resolve_lang
+from .deps import form_bool, pager, render, resolve_lang
 
 router = APIRouter()
 
@@ -257,11 +251,10 @@ async def search_page(request: Request, q: str = "", device_id: str = "",
 @router.post("/api/backup-schedules")
 async def create_schedule(request: Request,
                           user=Depends(require("backups.schedule"))):
-    """
-    Создать правило расписания.
+    """Create a backup schedule.
 
-    Время следующего запуска считается сразу: правило, у которого его нет,
-    молча ничего не делает, и понять это можно только через сутки.
+    Calculate its next run immediately so a rule without a scheduled time
+    cannot remain silently idle.
     """
     payload = await request.json()
 
@@ -290,6 +283,17 @@ async def create_schedule(request: Request,
     if schedules.parse_time(at_time) is None:
         return JSONResponse({"error": "Enter a time in HH:MM format"}, status_code=400)
 
+    do_binary = form_bool(payload.get("do_binary", True))
+    do_export = form_bool(payload.get("do_export", True))
+    if not do_binary and not do_export:
+        return JSONResponse(
+            {"error": i18n.translate_text(
+                "Select at least one backup format",
+                resolve_lang(request, user),
+            )},
+            status_code=400,
+        )
+
     group_id = int(payload.get("group_id") or 0) or None
     if target == schedules.TARGET_GROUP and not group_id:
         return JSONResponse({"error": "Select a group"}, status_code=400)
@@ -313,8 +317,8 @@ async def create_schedule(request: Request,
             at_time,
             schedules.dump_days(days),
             keep,
-            1 if payload.get("do_binary", True) else 0,
-            1 if payload.get("do_export", True) else 0,
+            do_binary,
+            do_export,
             1 if show_sensitive else 0,
             schedules.next_run(at_time, days),
             utcnow(),

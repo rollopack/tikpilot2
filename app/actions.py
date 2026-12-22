@@ -1253,6 +1253,7 @@ def _run_backup(mt: MikroTik, device: dict[str, Any], params: dict[str, Any]) ->
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     base = f"tikpilot-{stamp}"
+    safe_device_name = safe_filename(device["name"], transliterate=True)
 
     dev_dir = _device_backup_dir(device)
     results: list[str] = []
@@ -1268,7 +1269,7 @@ def _run_backup(mt: MikroTik, device: dict[str, Any], params: dict[str, Any]) ->
         mt.cmd("/system/backup/save", **args)
         remote = f"{base}.backup"
         _wait_for_file(mt, remote)
-        local = dev_dir / f"{safe_filename(device['name'])}_{stamp}.backup"
+        local = dev_dir / f"{safe_device_name}_{stamp}.backup"
         size = _fetch_file(mt, device, remote, local, chosen)
         _record_backup(device, "binary", local, size, params.get("_job_id"))
         results.append(f"{local.name} ({_kb(size)})")
@@ -1289,7 +1290,7 @@ def _run_backup(mt: MikroTik, device: dict[str, Any], params: dict[str, Any]) ->
             mt.cmd("/export", **{"file": base})
         remote = f"{base}.rsc"
         _wait_for_file(mt, remote)
-        local = dev_dir / f"{safe_filename(device['name'])}_{stamp}.rsc"
+        local = dev_dir / f"{safe_device_name}_{stamp}.rsc"
         size = _fetch_file(mt, device, remote, local, chosen)
         _record_backup(device, "export", local, size, params.get("_job_id"))
         results.append(f"{local.name} ({_kb(size)})")
@@ -1636,7 +1637,9 @@ def _as_int(value: Any, default: int) -> int:
 
 def _device_backup_dir(device: dict[str, Any]) -> Path:
     """Return the backup directory for a device, creating it if needed."""
-    folder = settings.backup_dir / f"{device['id']}-{safe_filename(device['name'])}"
+    folder = settings.backup_dir / (
+        f"{device['id']}-{safe_filename(device['name'], transliterate=True)}"
+    )
     folder.mkdir(parents=True, exist_ok=True)
     return folder
 

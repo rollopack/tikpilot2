@@ -428,6 +428,12 @@ docker start tikpilot2</pre>
             .map((cb) => cb.value).join(',');
         const target = document.getElementById('r-target').value;
         const sensitive = document.getElementById('r-sensitive');
+        const binary = document.getElementById('r-binary');
+        const textExport = document.getElementById('r-export');
+        if (!binary.checked && !textExport.checked) {
+            toast(T('Select at least one backup format'), 'error');
+            return;
+        }
         try {
             await api('/api/backup-schedules', { json: {
                 target: target,
@@ -435,8 +441,8 @@ docker start tikpilot2</pre>
                 at_time: document.getElementById('r-time').value,
                 days: days,
                 keep: document.getElementById('r-keep').value,
-                do_binary: document.getElementById('r-binary').checked,
-                do_export: document.getElementById('r-export').checked,
+                do_binary: binary.checked,
+                do_export: textExport.checked,
                 show_sensitive: sensitive ? sensitive.checked : false,
                 name: document.getElementById('r-name').value,
             }});

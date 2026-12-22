@@ -2,6 +2,20 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.4 — Reliability fixes
+
+### Fixed
+
+- Made job creation and claiming atomic, and kept job progress consistent
+  through cancellation and service restarts.
+- Skipped devices disabled after a job was queued.
+- Preserved scheduled local times across daylight-saving changes and rejected
+  invalid scheduled dates.
+- Rejected backup schedules without a selected file format and preserved an
+  unchecked device-enabled setting when adding a device.
+- Transliterated accented characters in generated backup filenames and new
+  device backup directories. Existing backup directories are not renamed.
+
 ## 1.2.3 — Date formatting
 
 ### Changed

@@ -73,6 +73,7 @@ def _warn_if_admin_networks_unrestricted() -> None:
 async def lifespan(_app: FastAPI):
     """Initialize the database and background workers; stop them on shutdown."""
     init_db()
+    worker.recover_interrupted_jobs()
     ensure_wireguard_api_schema()
     _self_check()
     # Suggested log rules are installed disabled and only once: people decide
