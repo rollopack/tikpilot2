@@ -34,7 +34,7 @@ da CSV, ma non la cronologia operativa. Vedi
 | ![Operazioni di massa](docs/screenshots/actions.png) | ![Job](docs/screenshots/jobs.png) |
 | **Operazioni di massa.** Riavvii, aggiornamenti, script e backup | **Job.** Storico con esito per dispositivo |
 | ![Dettaglio dispositivo](docs/screenshots/device.png) | ![Peer client WireGuard](docs/screenshots/wireguard-links.png) |
-| **Dispositivo.** Stato, client, latenza e perdita | **Peer client WireGuard.** Gestione dei dispositivi client sull’interfaccia WireGuard |
+| **Dispositivo (tema scuro).** Stato, client, latenza e perdita | **Peer client WireGuard.** Gestione dei dispositivi client sull’interfaccia WireGuard |
 
 <details>
 <summary>Altre schermate: backup, gruppi, audit, permessi, porte, servizi e WireGuard site-to-site</summary>

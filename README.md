@@ -33,7 +33,7 @@ device inventory from CSV, but not operational history.
 | ![Bulk action](docs/screenshots/actions.png) | ![Jobs](docs/screenshots/jobs.png) |
 | **One action for the whole fleet.** Reboot, upgrade, a script, a backup, an API call | **Jobs.** History with per-device success and failure counts |
 | ![Device card](docs/screenshots/device.png) | ![WireGuard peer clients](docs/screenshots/wireguard-links.png) |
-| **Device card.** Status, clients behind the router, latency and loss | **WireGuard peer clients.** Manage client devices on a router's WireGuard interface |
+| **Device card (dark theme).** Status, clients behind the router, latency and loss | **WireGuard peer clients.** Manage client devices on a router's WireGuard interface |
 
 <details>
 <summary>More screenshots: backups, groups, audit log, rights, ports, services and site-to-site WireGuard</summary>

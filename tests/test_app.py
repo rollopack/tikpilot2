@@ -245,7 +245,7 @@ def test_system_info_collects_enabled_addresses_and_wireguard_peers(router):
     router.wg_peers = [{
         ".id": "*verified-peer", "interface": "wg-hub", "name": "Verified peer",
         "allowed-address": "10.30.0.2/32", "disabled": "false",
-        "last-handshake": "30s",
+        "last-handshake": "30s", "preshared-key": "sensitive-peer-key",
     }]
 
     with MikroTik(_device(router), "s3cret") as mt:
@@ -262,6 +262,7 @@ def test_system_info_collects_enabled_addresses_and_wireguard_peers(router):
         "assigned_ip": "10.30.0.2",
         "disabled": False,
         "connected": True,
+        "uses_psk": True,
     }]
 
 
@@ -3175,7 +3176,12 @@ def test_old_database_is_migrated(tmp_path):
     conn.executescript(
         "CREATE TABLE devices (id INTEGER PRIMARY KEY, name TEXT, host TEXT, "
         "ros_version TEXT DEFAULT '');"
+        "CREATE TABLE device_network_peers (device_id INTEGER, interface TEXT, "
+        "peer_id TEXT, peer_name TEXT, assigned_ip TEXT, disabled INTEGER, "
+        "connected INTEGER, updated_at TEXT);"
         "INSERT INTO devices (name, host) VALUES ('старое', '10.0.0.1');"
+        "INSERT INTO device_network_peers VALUES "
+        "(1, 'wg0', 'peer-1', 'legacy', '10.0.0.2', 0, 0, 'now');"
     )
     conn.commit()
     conn.close()
@@ -3187,6 +3193,13 @@ def test_old_database_is_migrated(tmp_path):
         database._migrate()
         columns = {r["name"] for r in database.get_conn().execute("PRAGMA table_info(devices)")}
         assert {"architecture", "latest_version", "update_status", "update_channel"} <= columns
+        peer_columns = {
+            r["name"] for r in database.get_conn().execute(
+                "PRAGMA table_info(device_network_peers)")
+        }
+        assert "uses_psk" in peer_columns
+        assert database.query_one(
+            "SELECT uses_psk FROM device_network_peers")["uses_psk"] == 0
         # Данные на месте
         assert database.query_one("SELECT name FROM devices")["name"] == "старое"
     finally:
@@ -4294,12 +4307,65 @@ def test_device_detail_shows_enabled_secondary_router_addresses(client, router):
     assert "192.168.10.251/24" not in page
 
 
+def test_device_detail_groups_connection_details(client, router):
+    from app.database import execute
+
+    device_id = _add_device(client, router, "detail-grouped-connection")
+    execute(
+        "UPDATE devices SET ros_version=?,latest_version=?,update_channel=?,"
+        "update_status=?,board_name=?,architecture=?,ftp_port=?,ssh_port=?,"
+        "cpu_load=?,free_memory=? WHERE id=?",
+        ("7.14.3", "7.15.1", "stable", "New version is available",
+         "CCR2004", "arm64", 2121, 2222, 37, 1234567, device_id),
+    )
+
+    page = client.get(f"/devices/{device_id}").text
+    details = page.split("<h2>Connection details</h2>", 1)[1].split("</table>", 1)[0]
+    rows = re.findall(r"<tr>(.*?)</tr>", details, re.S)
+
+    def row_with_label(label):
+        return next(row for row in rows if f'<td class="muted">{label}</td>' in row)
+
+    routeros = row_with_label("RouterOS")
+    ftp_ssh = row_with_label("FTP / SSH")
+    cpu_memory = row_with_label("CPU / memory")
+
+    assert "7.14.3" in routeros
+    assert "stable" in routeros
+    assert "7.15.1" in routeros
+    assert "2121" in ftp_ssh and "2222" in ftp_ssh
+    assert "37" in cpu_memory and "1234567" in cpu_memory
+    assert not any(
+        '<td class="muted">Password</td>' in row
+        or '<td class="muted">FTP port</td>' in row
+        or '<td class="muted">SSH port</td>' in row
+        or '<td class="muted">CPU load</td>' in row
+        or '<td class="muted">Free memory</td>' in row
+        or '<td class="muted">Updates</td>' in row
+        or '<td class="muted">Architecture</td>' in row
+        for row in rows
+    )
+    model_card = re.search(
+        r'<div class="stat">\s*<div class="label">Model</div>(.*?)'
+        r'</div>\s*<div class="stat">',
+        page,
+        re.S,
+    ).group(1)
+    assert "Architecture" in model_card and "arm64" in model_card
+    assert "••••••••" not in details
+
+
 def test_device_detail_links_managed_wireguard_peer_with_search_prefilled(client, router):
+    from app.database import execute
+
     server_id = _wireguard_peer_device(client, router, "detail-wg-server")
     device_id = _add_device(client, router, "detail-wg-client")
+    target_ip = "10.31.0.2"
+    execute("UPDATE devices SET host=? WHERE id=?", (target_ip, device_id))
     router.wg_peers.append({
         ".id": "*detail-wg-client", "interface": "wg-hub", "name": "Branch router",
-        "allowed-address": "127.0.0.1/32", "disabled": "false",
+        "allowed-address": f"{target_ip}/32", "disabled": "false",
+        "preshared-key": "sensitive-detail-peer-key",
     })
     _run_and_wait(client, "check", [server_id], {})
 
@@ -4308,15 +4374,101 @@ def test_device_detail_links_managed_wireguard_peer_with_search_prefilled(client
         '<td class="muted">WireGuard</td>', 1)[1].split("</tr>", 1)[0]
     assert wireguard_row.index("wg-hub") < wireguard_row.index("Branch router")
     assert wireguard_row.index("Branch router") < wireguard_row.index("not connected")
+    assert re.search(
+        r'<span class="badge pending">not connected<span class="wg-peer-psk-indicator"',
+        wireguard_row,
+    )
+    assert 'aria-label="Uses a pre-shared key (PSK)"' in wireguard_row
+    assert "sensitive-detail-peer-key" not in page
     assert (
-        f'href="/wireguard/peers?device_id={server_id}&interface=wg-hub&q=127.0.0.1"'
+        f'href="/wireguard/peers?device_id={server_id}&interface=wg-hub&q={target_ip}"'
         in unescape(page)
     )
     peer_page = client.get(
-        f"/wireguard/peers?device_id={server_id}&interface=wg-hub&q=127.0.0.1"
+        f"/wireguard/peers?device_id={server_id}&interface=wg-hub&q={target_ip}"
     ).text
     assert 'id="wg-peer-search" type="search"' in peer_page
-    assert 'value="127.0.0.1"' in peer_page
+    assert f'value="{target_ip}"' in peer_page
+
+
+def test_device_detail_does_not_show_psk_indicator_without_psk(client, router):
+    from app.database import execute
+
+    server_id = _wireguard_peer_device(client, router, "detail-wg-plain-server")
+    device_id = _add_device(client, router, "detail-wg-plain-client")
+    target_ip = "10.32.0.2"
+    execute("UPDATE devices SET host=? WHERE id=?", (target_ip, device_id))
+    router.wg_peers.append({
+        ".id": "*detail-wg-plain-client", "interface": "wg-hub",
+        "name": "Plain branch", "allowed-address": f"{target_ip}/32",
+        "disabled": "false",
+    })
+    _run_and_wait(client, "check", [server_id], {})
+
+    page = client.get(f"/devices/{device_id}").text
+    wireguard_row = unescape(page).split(
+        '<td class="muted">WireGuard</td>', 1)[1].split("</tr>", 1)[0]
+    assert "Plain branch" in wireguard_row
+    assert "wg-peer-psk-indicator" not in wireguard_row
+
+
+def test_device_detail_does_not_print_fallback_name_for_unnamed_client(client, router):
+    from app.database import execute, utcnow
+
+    device_id = _add_device(client, router, "detail-unnamed-client")
+    mac = "aa:bb:cc:dd:ee:ff"
+    now = utcnow()
+    execute(
+        "INSERT INTO clients (device_id,mac,ip,first_seen,last_seen) "
+        "VALUES (?,?,?,?,?)",
+        (device_id, mac, "192.0.2.40", now, now),
+    )
+
+    page = client.get(f"/devices/{device_id}").text
+    clients_section = page.split("<h2>Clients", 1)[1].split("</div>\n\n</div>", 1)[0]
+    client_row = next(row for row in clients_section.split("</tr>") if mac in row)
+
+    assert "<strong>" not in client_row
+    assert "no name" not in client_row
+
+
+def test_device_detail_client_rows_omit_first_seen(client, router):
+    from app.database import execute, utcnow
+
+    device_id = _add_device(client, router, "detail-client-first-seen")
+    now = utcnow()
+    execute(
+        "INSERT INTO clients (device_id,mac,ip,first_seen,last_seen) "
+        "VALUES (?,?,?,?,?)",
+        (device_id, "aa:bb:cc:dd:ee:01", "192.0.2.41", now, now),
+    )
+
+    page = client.get(f"/devices/{device_id}").text
+    clients_section = page.split("<h2>Clients", 1)[1].split("</div>\n\n</div>", 1)[0]
+    assert "aa:bb:cc:dd:ee:01" in clients_section
+    assert "first seen" not in clients_section
+
+
+def test_device_detail_backup_delete_button_requires_permission_and_deletes_file(
+        client, router):
+    device_id = _add_device(client, router, "detail-backup-delete")
+    filename = f"detail-backup-delete-{time.time_ns()}.rsc"
+    backup_id, path = _add_stored_backup(device_id, "detail-backup-delete", filename)
+
+    page = client.get(f"/devices/{device_id}").text
+    assert f'onclick="deleteBackup({backup_id})"' in page
+
+    _make_user(
+        client, "detail-backup-viewer", ["backups.view"],
+        scope_all=False, devices=[device_id],
+    )
+    with _as("detail-backup-viewer") as viewer:
+        restricted_page = viewer.get(f"/devices/{device_id}").text
+        assert f"deleteBackup({backup_id})" not in restricted_page
+
+    response = client.post(f"/api/backups/{backup_id}/delete")
+    assert response.status_code == 200
+    assert not path.exists()
 
 
 def test_device_detail_does_not_expose_wireguard_peers_outside_user_scope(client, router):
@@ -14092,6 +14244,14 @@ def test_traffic_panel_shows_interfaces_and_toggle(client, router):
     assert "Interface traffic" in page
     assert "ether2" in page
     assert "uplink" in page
+    checkbox_position = page.index('data-interface="ether2"')
+    label_start = page.rfind("<label ", 0, checkbox_position)
+    label_end = page.index("</label>", checkbox_position) + len("</label>")
+    checkbox_label = page[label_start:label_end]
+    checkbox_input = re.search(r"<input\b[^>]*>", checkbox_label).group()
+    assert not re.sub(r"<[^>]+>", "", checkbox_label).strip()
+    assert 'title="watch"' in checkbox_input
+    assert 'aria-label="watch ether2"' in checkbox_input
 
     r = client.post(f"/api/devices/{device_id}/traffic-watch",
                     json={"interface": "ether2", "on": True})

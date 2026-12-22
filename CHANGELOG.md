@@ -2,6 +2,28 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.1 — Device detail improvements
+
+### Added
+
+- Added permission-gated direct deletion controls for device backups.
+- Device details now show PSK presence inside WireGuard status badges.
+
+### Changed
+
+- Limited the device-detail timeline height and made its event list scrollable.
+- Unnamed clients no longer show a name placeholder on the device details page.
+- Moved the traffic interface watch label into the checkbox tooltip and applied
+  the shared checkbox styling.
+- Clarified that newly added traffic interfaces appear after the next full poll.
+- Reorganized device connection details: show RouterOS version and channel,
+  group FTP/SSH ports and CPU/memory, move architecture beside the model, and
+  remove the masked password row.
+
+### Removed
+
+- Removed the “first seen” timestamp from client rows on the device page.
+
 ## 1.2.0 — Docker security hardening
 
 ### Added

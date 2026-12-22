@@ -225,6 +225,7 @@ def _wireguard_connections(device: dict[str, Any], user: dict[str, Any]
             "ip": assigned_ip,
             "disabled": bool(row["disabled"]),
             "connected": bool(row["connected"]),
+            "uses_psk": bool(row["uses_psk"]),
             "url": "/wireguard/peers?" + urlencode({
                 "device_id": server_id,
                 "interface": interface,

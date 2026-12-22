@@ -11,7 +11,7 @@ stable when replacing an image.
 | `logs.png` | Device logs |
 | `actions.png` | Bulk-action picker |
 | `jobs.png` | Job list |
-| `device.png` | Device details, clients, and charts |
+| `device.png` | Device details, clients, and charts (dark theme) |
 | `wireguard.png` | WireGuard hub and links |
 | `clients.png` | Connected clients |
 | `backups.png` | Scheduled backups and panel archive |

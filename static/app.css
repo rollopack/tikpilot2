@@ -459,6 +459,13 @@ a:hover { text-decoration: underline; }
 /* ================================================================= tables */
 .table-wrap { overflow-x: auto; }
 .panel > .table-wrap:last-child { border-radius: 0 0 var(--radius-lg) var(--radius-lg); }
+.device-timeline > .table-wrap { max-height: 320px; overflow-y: auto; }
+
+.wg-peer-psk-indicator {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 13px; height: 13px; margin-left: 2px; flex: 0 0 13px;
+}
+.wg-peer-psk-indicator svg { display: block; width: 13px; height: 13px; }
 
 table { width: 100%; border-collapse: collapse; background: var(--panel); font-size: 13px; }
 th, td { padding: 5px 9px; text-align: left; border-bottom: 1px solid var(--border); }

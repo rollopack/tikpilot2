@@ -5,11 +5,12 @@
     {% if i.uplink %}
         <span class="muted small">uplink</span>
     {% elif can("devices.edit") %}
-        <label class="small">
+        <label class="check small">
             <input type="checkbox" {% if i.watched %}checked{% endif %}
                    onchange="watchTraffic({{ device.id }}, this)"
-                   data-interface="{{ i.name }}">
-             watch
+                   data-interface="{{ i.name }}"
+                   title="{{ _('watch') }}"
+                   aria-label="{{ _('watch') }} {{ i.name }}">
         </label>
     {% endif %}
     {% if i.has_data %}
