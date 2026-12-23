@@ -9,8 +9,7 @@
 # slow package download, scheduled launch), and elapsed time is part of what
 # they verify. Run the full suite before release and in CI.
 #
-# Translation coverage is checked here as well as in tests, so missing strings
-# are caught early.
+# Translation coverage is checked here so missing strings are caught early.
 # ---------------------------------------------------------------------------
 set -uo pipefail
 

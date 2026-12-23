@@ -1451,6 +1451,13 @@ talking to a device, the full backup cycle, CSV import, migration of an older
 database, translation completeness, and the whole RouterOS upgrade scenario
 including the refusal to downgrade and batching.
 
+Tests are being split by area: standalone checks for panel backups, schedules,
+configuration comparison and traffic counters live in their own files under
+`tests/`; the remaining integration tests are still in `tests/test_app.py`.
+Run `./check.sh` for the fast suite and `./check.sh --all` for all tests.
+Integration tests use a lower bcrypt cost for synthetic accounts only; the
+application and the direct password-hashing test use the normal cost.
+
 There is also a test that monitoring does not multiply connections: ten checks
 in a row must cost exactly one connection and one login, and a whole bulk action
 must cost none.

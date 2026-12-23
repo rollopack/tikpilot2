@@ -2,6 +2,22 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.2.5 — Test suite maintenance
+
+### Changed
+
+- Split standalone tests for schedules, panel backups, configuration comparison,
+  and traffic counters into focused modules. Translation checks remain in
+  `check.sh`.
+- Reduced fast-suite runtime by using a lower bcrypt cost only for synthetic
+  integration accounts and limiting the scheduled-retention test to its target
+  device.
+
+### Removed
+
+- Removed tests for `/monitoring/report` and its CSV export while retaining
+  monitoring summary coverage.
+
 ## 1.2.4 — Reliability fixes
 
 ### Fixed
