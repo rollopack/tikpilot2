@@ -11079,6 +11079,54 @@ def test_manual_panel_archives_wait_for_the_next_scheduled_prune(
     assert "tikpilot-panel-20260102-000000.tar.gz" in retained
 
 
+def test_panel_archive_schedule_can_exclude_device_backups(
+    client, monkeypatch,
+):
+    """A panel schedule stores and applies its device-backup selection."""
+    from pathlib import Path
+
+    from app import panelbackup, worker
+
+    page = client.get("/backups").text
+    assert 'id="r-panel-backup-options"' in page
+    assert 'id="r-panel-include-backups" checked' in page
+    assert "Include router backups" in page
+
+    response = client.post("/api/backup-schedules", json={
+        "target": "panel",
+        "at_time": "03:00",
+        "do_binary": False,
+        "do_export": False,
+        "include_device_backups": False,
+    })
+    assert response.status_code == 200, response.text
+    rule = query_one("SELECT * FROM backup_schedules ORDER BY id DESC LIMIT 1")
+    assert rule["include_device_backups"] == 0
+    assert "without device backups" in client.get("/backups").text
+
+    included_values = []
+    monkeypatch.setattr(
+        panelbackup,
+        "build",
+        lambda include_device_backups=True: (
+            included_values.append(include_device_backups)
+            or Path("scheduled-panel.tar.gz")
+        ),
+    )
+    monkeypatch.setattr(panelbackup, "prune", lambda keep: 0)
+    worker._run_schedule(dict(rule))
+
+    assert included_values == [False]
+
+    default_response = client.post("/api/backup-schedules", json={
+        "target": "panel",
+        "at_time": "03:00",
+    })
+    assert default_response.status_code == 200, default_response.text
+    default_rule = query_one("SELECT * FROM backup_schedules ORDER BY id DESC LIMIT 1")
+    assert default_rule["include_device_backups"] == 1
+
+
 def test_schedule_can_include_sensitive_export(client, router, monkeypatch):
     """An explicitly opted-in scheduled rule passes show-sensitive to export."""
     import json
