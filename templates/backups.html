@@ -181,6 +181,10 @@
                                 {% if r.do_binary and r.do_export %}·{% endif %}
                         {% if r.do_export %}.rsc{% if r.show_sensitive %} · show-sensitive{% endif %}{% endif %}
                             </div>
+                        {% else %}
+                            <div class="small muted">
+                                {% if r.include_device_backups %}{{ _('with device backups') }}{% else %}{{ _('without device backups') }}{% endif %}
+                            </div>
                         {% endif %}
                     </td>
                     <td class="nowrap">{{ r.at_time }} <span class="small muted">{{ r.days_label | t }}</span></td>
@@ -264,6 +268,15 @@
                 <label class="check"><input type="checkbox" id="r-sensitive" checked><span>Include passwords in the export (show-sensitive)</span></label>
                 {% endif %}
             </div>
+            {% if can('panel.backup') %}
+            <div class="field" id="r-panel-backup-options" style="display:none">
+                <label>Panel archive contents</label>
+                <label class="check">
+                    <input type="checkbox" id="r-panel-include-backups" checked>
+                    <span>{{ _('Include router backups') }}</span>
+                </label>
+            </div>
+            {% endif %}
             <div class="field">
                 <label for="r-name">Label</label>
                 <input type="text" id="r-name" placeholder="optional">
@@ -418,6 +431,10 @@ docker start tikpilot2</pre>
             target === 'group' ? '' : 'none';
         document.getElementById('r-device-backup-options').style.display =
             target === 'panel' ? 'none' : '';
+        const panelBackupOptions = document.getElementById('r-panel-backup-options');
+        if (panelBackupOptions) {
+            panelBackupOptions.style.display = target === 'panel' ? '' : 'none';
+        }
         if (sensitiveWarning) {
             sensitiveWarning.style.display = target === 'panel' ? 'none' : '';
         }
@@ -430,7 +447,8 @@ docker start tikpilot2</pre>
         const sensitive = document.getElementById('r-sensitive');
         const binary = document.getElementById('r-binary');
         const textExport = document.getElementById('r-export');
-        if (!binary.checked && !textExport.checked) {
+        const panelBackups = document.getElementById('r-panel-include-backups');
+        if (target !== 'panel' && !binary.checked && !textExport.checked) {
             toast(T('Select at least one backup format'), 'error');
             return;
         }
@@ -444,6 +462,7 @@ docker start tikpilot2</pre>
                 do_binary: binary.checked,
                 do_export: textExport.checked,
                 show_sensitive: sensitive ? sensitive.checked : false,
+                include_device_backups: panelBackups ? panelBackups.checked : true,
                 name: document.getElementById('r-name').value,
             }});
             window.location.reload();

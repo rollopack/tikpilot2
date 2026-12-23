@@ -333,7 +333,9 @@ def _run_schedule(rule: dict[str, Any]) -> None:
 
     if rule["target"] == schedules.TARGET_PANEL:
         try:
-            path = panelbackup.build()
+            path = panelbackup.build(
+                include_device_backups=bool(rule.get("include_device_backups", 1))
+            )
             removed = panelbackup.prune(int(rule["keep"] or 0))
             result = "Panel archive %s; removed old copies: %d" % (path.name, removed)
         except Exception as exc:  # noqa: BLE001 - show the cause in the interface

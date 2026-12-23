@@ -876,6 +876,8 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
     "backup_schedules": [
         # Пароли в текстовом export не включаются, пока это явно не разрешили
         ("show_sensitive", "INTEGER NOT NULL DEFAULT 0"),
+        # Старые правила архива панели всегда включали резервные копии
+        ("include_device_backups", "INTEGER NOT NULL DEFAULT 1"),
     ],
     "groups": [
         # Публичная ссылка на лист состояния. Пусто — ссылки нет.

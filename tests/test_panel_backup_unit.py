@@ -7,7 +7,11 @@ def test_panel_archive_schedule_uses_its_rule_retention(monkeypatch):
 
     from app import panelbackup, worker
     used_limits = []
-    monkeypatch.setattr(panelbackup, "build", lambda: Path("scheduled-panel.tar.gz"))
+    monkeypatch.setattr(
+        panelbackup,
+        "build",
+        lambda include_device_backups=True: Path("scheduled-panel.tar.gz"),
+    )
     monkeypatch.setattr(panelbackup, "prune", lambda keep: used_limits.append(keep) or 0)
     monkeypatch.setattr(worker, "_schedule_result", lambda *args: None)
     monkeypatch.setattr(worker, "log_audit", lambda *args: None)
@@ -20,6 +24,33 @@ def test_panel_archive_schedule_uses_its_rule_retention(monkeypatch):
     })
 
     assert used_limits == [5]
+
+
+def test_old_panel_archive_schedule_defaults_to_including_device_backups():
+    """Existing schedules keep the current include-backups behavior after migration."""
+    import sqlite3
+
+    from app import database
+
+    old = sqlite3.connect(":memory:")
+    old.row_factory = sqlite3.Row
+    old.executescript(
+        "CREATE TABLE backup_schedules ("
+        " id INTEGER PRIMARY KEY, target TEXT NOT NULL DEFAULT 'all');"
+        "INSERT INTO backup_schedules (target) VALUES ('panel');"
+    )
+
+    for name, definition in database.MIGRATIONS["backup_schedules"]:
+        existing = {
+            row["name"] for row in old.execute("PRAGMA table_info(backup_schedules)")
+        }
+        if name not in existing:
+            old.execute(f"ALTER TABLE backup_schedules ADD COLUMN {name} {definition}")
+
+    row = old.execute(
+        "SELECT include_device_backups FROM backup_schedules"
+    ).fetchone()
+    assert row["include_device_backups"] == 1
 
 
 def test_panel_archive_resolve_rejects_paths_outside_archive_directory(

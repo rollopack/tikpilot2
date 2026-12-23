@@ -285,7 +285,7 @@ async def create_schedule(request: Request,
 
     do_binary = form_bool(payload.get("do_binary", True))
     do_export = form_bool(payload.get("do_export", True))
-    if not do_binary and not do_export:
+    if target != schedules.TARGET_PANEL and not do_binary and not do_export:
         return JSONResponse(
             {"error": i18n.translate_text(
                 "Select at least one backup format",
@@ -299,6 +299,7 @@ async def create_schedule(request: Request,
         return JSONResponse({"error": "Select a group"}, status_code=400)
 
     days = schedules.parse_days(payload.get("days"))
+    include_device_backups = form_bool(payload.get("include_device_backups", True))
     raw_keep = payload.get("keep", 3)
     try:
         keep = int(raw_keep) if raw_keep is not None and str(raw_keep).strip() else 3
@@ -308,8 +309,9 @@ async def create_schedule(request: Request,
 
     execute(
         "INSERT INTO backup_schedules (name, target, group_id, at_time, days, keep, "
-        "do_binary, do_export, show_sensitive, enabled, next_run_at, created_at) "
-        "VALUES (?,?,?,?,?,?,?,?,?,1,?,?)",
+        "do_binary, do_export, show_sensitive, include_device_backups, enabled, "
+        "next_run_at, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?,?,?,1,?,?)",
         (
             str(payload.get("name") or "").strip()[:100],
             target,
@@ -320,6 +322,7 @@ async def create_schedule(request: Request,
             do_binary,
             do_export,
             1 if show_sensitive else 0,
+            include_device_backups,
             schedules.next_run(at_time, days),
             utcnow(),
         ),

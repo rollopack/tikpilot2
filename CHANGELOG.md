@@ -2,7 +2,13 @@
 
 This changelog covers the independent Tikpilot² release line.
 
-## 1.2.5 — Test suite maintenance
+## 1.2.5 — Panel archive scheduling and test suite maintenance
+
+### Added
+
+- Scheduled panel-archive rules can include or exclude router backups. Existing
+  rules continue to include them by default, and the selected option is shown
+  in the schedule list.
 
 ### Changed
 
