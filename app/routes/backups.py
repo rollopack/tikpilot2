@@ -27,17 +27,18 @@ async def backups_page(
     user=Depends(require("backups.view")),
 ):
     """
-    Список файлов резервных копий с поиском и фильтрами.
+    List backup files with search and filters.
 
-    Поиск идёт на сервере, а не по видимым строкам: копий со временем
-    накапливаются тысячи, и фильтровать только показанные было бы нечестно.
+    Search runs on the server rather than only on visible rows: backups can
+    eventually number in the thousands, so filtering only the current page
+    would give misleading results.
     """
     where: list[str] = ["1=1"]
     params: list[Any] = []
 
-    # Бэкап это копия конфигурации, поэтому чужие в списке видеть незачем.
-    # Записи без device_id (устройство удалили) тоже прячем от урезанных
-    # пользователей: понять, чьи они, уже нельзя.
+    # A backup contains a device configuration, so users should not see other
+    # devices' files. Hide entries without a device_id from scoped users too,
+    # since their owner can no longer be determined.
     scope_where, scope_params = permissions.scope_sql(user)
     if scope_where:
         where.append(
@@ -61,8 +62,8 @@ async def backups_page(
         f"SELECT COUNT(*) AS c, COALESCE(SUM(b.size),0) AS s FROM backups b WHERE {condition}",
         params,
     )
-    # Считаем сначала, показываем потом: номер страницы надо загнать
-    # в границы до того, как из базы поедут строки
+    # Count first, then fetch rows: clamp the requested page before querying
+    # the database for its contents.
     pages = pager(request, found["c"] if found else 0, page)
     rows = query(
         f"SELECT b.* FROM backups b WHERE {condition} ORDER BY b.id DESC LIMIT ? OFFSET ?",
@@ -77,7 +78,6 @@ async def backups_page(
         f"SELECT COUNT(*) AS c, COALESCE(SUM(b.size),0) AS s FROM backups b WHERE {total_where}",
         total_params,
     )
-
     devices = query(
         "SELECT DISTINCT b.device_id AS id, b.device_name AS name FROM backups b "
         f"WHERE b.device_id IS NOT NULL AND {total_where} "
@@ -104,6 +104,16 @@ async def backups_page(
         rules=_rules(resolve_lang(request, user)),
         groups=query("SELECT id, name FROM groups ORDER BY name COLLATE NOCASE"),
         archives=panelbackup.listing() if permissions.has(user, "panel.backup") else [],
+        panel_archive_jobs=(
+            query(
+                "SELECT j.id, j.status, i.result FROM jobs j "
+                "LEFT JOIN job_items i ON i.job_id = j.id "
+                "WHERE j.action = 'panel_archive' "
+                "AND j.status IN ('pending', 'running') ORDER BY j.id"
+            )
+            if permissions.has(user, "panel.backup")
+            else []
+        ),
         weekdays=sorted(schedules.DAY_NAMES.items()),
         default_binary=settings.backup_default_binary,
         default_export=settings.backup_default_export,
@@ -113,12 +123,11 @@ async def backups_page(
 
 def _rules(lang: str = "en") -> list[dict[str, Any]]:
     """
-    Правила расписания с подписями для таблицы.
+    Return schedule rules with labels for the table.
 
-    Язык нужен здесь, а не в шаблоне: подпись собирается из нескольких
-    дней («пн, ср, пт»), и целиком такой строки в словаре быть не может.
-    Пока язык не передавали, на английской странице стояло «пн, ср, пт»
-    посреди Mon-Tue-Wed в форме рядом.
+    The language is needed here rather than in the template because a label
+    combines several days (for example, "Mon, Wed, Fri"), and the full string
+    cannot be stored in the translation catalog.
     """
     rows = query(
         "SELECT s.*, g.name AS group_name FROM backup_schedules s "
@@ -137,20 +146,18 @@ def _rules(lang: str = "en") -> list[dict[str, Any]]:
     return result
 
 
-# ------------------------------------------------- сравнение конфигураций
+# ------------------------------------------------ configuration comparison
 @router.get("/backups/{backup_id}/diff")
 async def diff_page(request: Request, backup_id: int, other: int = 0,
                     view: str = "", user=Depends(require("backups.download"))):
     """
-    Что изменилось в конфигурации точки между двумя копиями.
+    Show configuration changes between two backups of a device.
 
-    Право то же, что на скачивание: показать содержимое построчно и отдать
-    файл целиком это одно и то же по последствиям, и разделять их значило
-    бы обманывать себя.
+    This requires the same permission as downloading: displaying a file's
+    contents line by line has the same security impact as serving it whole.
 
-    Второй копией по умолчанию берётся предыдущая для этого же устройства:
-    в девяти случаях из десяти вопрос звучит как «что поменялось с прошлого
-    раза».
+    By default, compare against the previous backup for the same device; this
+    answers the common question of what changed since the last run.
     """
     row = query_one("SELECT * FROM backups WHERE id = ?", (backup_id,))
     if row is None:
@@ -183,9 +190,8 @@ async def diff_page(request: Request, backup_id: int, other: int = 0,
     old_lines = configdiff.read_lines(previous["filename"]) if previous else []
     new_lines = configdiff.read_lines(row["filename"])
 
-    # Две колонки по умолчанию: так это показывают Winbox, GitHub и вообще
-    # всё, чем человек пользовался раньше. Единый список остаётся под
-    # ссылкой: на узком экране он читается лучше, и его удобно копировать
+    # Use side-by-side columns by default, as in Winbox and GitHub. Keep the
+    # unified view available for narrow screens and easier copying.
     side_by_side = view != "unified"
     result = (configdiff.compare_sides(old_lines, new_lines) if side_by_side
               else configdiff.compare(old_lines, new_lines))
@@ -203,16 +209,16 @@ async def diff_page(request: Request, backup_id: int, other: int = 0,
     )
 
 
-# ---------------------------------------------------- поиск по содержимому
+# ---------------------------------------------------- content search
 @router.get("/backups/search")
 async def search_page(request: Request, q: str = "", device_id: str = "",
                       user=Depends(require("backups.download"))):
     """
-    Поиск строки внутри текстовых экспортов.
+    Search for a string within text exports.
 
-    Ищем в последней копии каждого устройства, а не во всех подряд: вопрос
-    почти всегда звучит как «где это есть сейчас», а полный перебор истории
-    дал бы десять одинаковых ответов на каждую точку.
+    Search the latest export for each device rather than every historical
+    version: users usually want to know where a setting exists now, while
+    searching all history would return repeated results for each site.
     """
     scope_where, scope_params = permissions.scope_sql(user)
 
@@ -247,7 +253,7 @@ async def search_page(request: Request, q: str = "", device_id: str = "",
     )
 
 
-# ------------------------------------------------------------- расписание
+# -------------------------------------------------------------- scheduling
 @router.post("/api/backup-schedules")
 async def create_schedule(request: Request,
                           user=Depends(require("backups.schedule"))):
@@ -335,7 +341,7 @@ async def create_schedule(request: Request,
 @router.post("/api/backup-schedules/{rule_id}/toggle")
 async def toggle_schedule(request: Request, rule_id: int,
                           user=Depends(require("backups.schedule"))):
-    """Включить или выключить правило, не удаляя его."""
+    """Enable or disable a rule without deleting it."""
     row = query_one("SELECT * FROM backup_schedules WHERE id = ?", (rule_id,))
     if row is None:
         return JSONResponse({"error": "Rule not found"}, status_code=404)
@@ -360,10 +366,10 @@ async def toggle_schedule(request: Request, rule_id: int,
 async def run_schedule_now(request: Request, rule_id: int,
                            user=Depends(require("backups.schedule"))):
     """
-    Выполнить правило прямо сейчас.
+    Run a rule immediately.
 
-    Нужно ровно для одного: проверить, что оно делает то, что задумано,
-    не дожидаясь трёх часов ночи.
+    This lets an operator verify its behavior without waiting for its
+    scheduled run.
     """
     row = query_one("SELECT * FROM backup_schedules WHERE id = ?", (rule_id,))
     if row is None:
@@ -381,37 +387,75 @@ async def run_schedule_now(request: Request, rule_id: int,
 @router.post("/api/backup-schedules/{rule_id}/delete")
 async def delete_schedule(request: Request, rule_id: int,
                           user=Depends(require("backups.schedule"))):
-    """Удалить правило. Снятые по нему копии остаются на месте."""
+    """Delete a rule; backups it created remain on disk."""
     execute("DELETE FROM backup_schedules WHERE id = ?", (rule_id,))
     log_audit(user["username"], "Backup rule removed", str(rule_id), ip=client_ip(request))
     return {"ok": True}
 
 
-# ---------------------------------------------------------- архив панели
+# ----------------------------------------------------------- panel archive
 @router.post("/api/panel-backup")
 async def create_panel_backup(request: Request,
                               user=Depends(require("panel.backup"))):
     """
-    Собрать архив панели.
+    Queue a panel archive build.
 
-    В журнал пишется обязательно: в архиве ключ шифрования, а значит и
-    пароли всех роутеров. Кто и когда его делал, должно быть видно.
+    Audit this action because the archive contains the encryption key and,
+    therefore, recoverable router passwords. The log must show who created it
+    and when.
     """
     payload = await request.json() if await request.body() else {}
-    include = bool(payload.get("include_backups", True))
+    include = form_bool(payload.get("include_backups", True))
+    try:
+        job_id = worker.create_panel_archive_job(include, user["username"])
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=409)
+    log_audit(
+        user["username"],
+        "Panel archive queued",
+        str(job_id),
+        "with device backups" if include else "without device backups",
+        client_ip(request),
+    )
+    return JSONResponse({"ok": True, "job_id": job_id}, status_code=202)
 
-    path = panelbackup.build(include_device_backups=include)
-    size = path.stat().st_size
-    log_audit(user["username"], "Panel archive built", path.name,
-              "with device backups" if include else "without device backups",
-              client_ip(request))
-    return {"ok": True, "name": path.name, "size": size}
+
+@router.get("/api/panel-backup/jobs/{job_id}")
+async def panel_backup_job(job_id: int, user=Depends(require("panel.backup"))):
+    """Return progress for a panel-archive job to users with archive access."""
+    job = query_one(
+        "SELECT id, status, done, total FROM jobs "
+        "WHERE id = ? AND action = 'panel_archive'",
+        (job_id,),
+    )
+    item = query_one(
+        "SELECT status, result FROM job_items WHERE job_id = ? ORDER BY id LIMIT 1",
+        (job_id,),
+    )
+    if job is None or item is None:
+        return JSONResponse({"error": "Panel archive job not found"}, status_code=404)
+
+    result = item["result"] or ""
+    response = {
+        "job_id": job_id,
+        "status": job["status"],
+        "done": job["done"],
+        "total": job["total"],
+        "item_status": item["status"],
+        "progress": result if job["status"] in ("pending", "running") else "",
+        "result": result,
+    }
+    if item["status"] == "ok":
+        response["archive_name"] = result
+        path = panelbackup.resolve(result)
+        response["size"] = path.stat().st_size if path else None
+    return response
 
 
 @router.get("/panel-backup/{name}")
 async def download_panel_backup(request: Request, name: str,
                                 user=Depends(require("panel.backup"))):
-    """Отдать архив панели на скачивание."""
+    """Serve a panel archive for download."""
     path = panelbackup.resolve(name)
     if path is None:
         return JSONResponse({"error": "Panel archive not found"}, status_code=404)
@@ -423,7 +467,7 @@ async def download_panel_backup(request: Request, name: str,
 @router.post("/api/panel-backup/{name}/delete")
 async def delete_panel_backup(request: Request, name: str,
                               user=Depends(require("panel.backup"))):
-    """Удалить архив панели с диска."""
+    """Delete a panel archive from disk."""
     path = panelbackup.resolve(name)
     if path is None:
         return JSONResponse({"error": "Panel archive not found"}, status_code=404)
@@ -435,7 +479,7 @@ async def delete_panel_backup(request: Request, name: str,
 
 @router.get("/backups/{backup_id}/download")
 async def download_backup(backup_id: int, user=Depends(require("backups.download"))):
-    """Отдать файл бэкапа на скачивание."""
+    """Serve a backup file for download."""
     row = query_one("SELECT * FROM backups WHERE id = ?", (backup_id,))
     if row is None:
         return JSONResponse({"error": "File not found"}, status_code=404)
@@ -444,7 +488,7 @@ async def download_backup(backup_id: int, user=Depends(require("backups.download
         raise Forbidden()
 
     path = (settings.backup_dir / row["filename"]).resolve()
-    # Защита от выхода за пределы каталога бэкапов
+    # Prevent paths from escaping the backup directory.
     if not str(path).startswith(str(settings.backup_dir.resolve())) or not path.exists():
         return JSONResponse({"error": "The file is missing from disk"}, status_code=404)
 
@@ -454,7 +498,7 @@ async def download_backup(backup_id: int, user=Depends(require("backups.download
 @router.post("/api/backups/{backup_id}/delete")
 async def delete_backup(request: Request, backup_id: int,
                         user=Depends(require("backups.delete"))):
-    """Удалить файл бэкапа с сервера."""
+    """Delete a backup file from the server."""
     row = query_one("SELECT * FROM backups WHERE id = ?", (backup_id,))
     if row is None:
         return JSONResponse({"error": "File not found"}, status_code=404)
@@ -473,7 +517,7 @@ async def delete_backup(request: Request, backup_id: int,
 @router.post("/api/backups/bulk-delete")
 async def bulk_delete_backups(request: Request,
                               user=Depends(require("backups.delete"))):
-    """Удалить выбранные файлы бэкапов с сервера."""
+    """Delete the selected backup files from the server."""
     lang = resolve_lang(request, user)
     payload = await request.json()
     raw_ids = payload.get("backup_ids") if isinstance(payload, dict) else None
@@ -501,8 +545,8 @@ async def bulk_delete_backups(request: Request,
             status_code=404,
         )
 
-    # Проверяем доступ ко всему набору до удаления первого файла: нельзя
-    # частично удалить разрешённые копии, передав рядом чужой идентификатор.
+    # Check access to every selected item before deleting any of them, so a
+    # foreign ID cannot cause a partial deletion of otherwise permitted files.
     if not permissions.sees_everything(user):
         if any(row["device_id"] is None for row in rows):
             raise Forbidden()
@@ -516,7 +560,8 @@ async def bulk_delete_backups(request: Request,
         try:
             path.resolve().relative_to(backup_root)
         except ValueError:
-            # Повреждённая запись не должна дать удалить файл вне каталога.
+            # A corrupt record must not allow deleting a file outside the
+            # backup directory.
             pass
         else:
             if path.is_file() or path.is_symlink():

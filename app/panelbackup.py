@@ -26,6 +26,7 @@ standard `backup()` mechanism to create a consistent snapshot.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
 import json
 import os
@@ -34,7 +35,7 @@ import tarfile
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import __version__
 from .config import BASE_DIR, settings
@@ -199,7 +200,50 @@ def _skip(path: Path) -> bool:
     return any(part in SKIP_PARTS for part in path.parts) or path.suffix == ".pyc"
 
 
-def build(include_device_backups: bool = True, include_code: bool = True) -> Path:
+def _device_backup_files() -> list[Path]:
+    """Return regular device-backup files without earlier panel archives."""
+    backup_root = settings.backup_dir
+
+    def fail_scan(error: OSError) -> None:
+        raise error
+
+    result = []
+    for directory, subdirs, filenames in os.walk(backup_root, onerror=fail_scan):
+        folder = Path(directory)
+        if folder == backup_root:
+            subdirs[:] = [name for name in subdirs if name != ARCHIVE_DIR_NAME]
+        for filename in filenames:
+            item = folder / filename
+            if not item.is_symlink() and item.is_file():
+                result.append(item)
+    return sorted(result)
+
+
+def _verify_archive(path: Path) -> None:
+    """Read every member to verify the completed tar and gzip stream."""
+    with gzip.open(path, "rb") as compressed:
+        with tarfile.open(fileobj=compressed, mode="r|") as archive:
+            for member in archive:
+                if not member.isfile():
+                    continue
+                content = archive.extractfile(member)
+                if content is None:
+                    raise tarfile.ReadError(
+                        f"Could not read archive member: {member.name}"
+                    )
+                with content:
+                    while content.read(1024 * 1024):
+                        pass
+        # tar can stop at its end marker before gzip has checked its trailer.
+        while compressed.read(1024 * 1024):
+            pass
+
+
+def build(
+    include_device_backups: bool = True,
+    include_code: bool = True,
+    progress_callback: Callable[[str], None] | None = None,
+) -> Path:
     """Build and return a Docker-first panel archive.
 
     Include the matching application code and Docker files alongside the
@@ -210,79 +254,108 @@ def build(include_device_backups: bool = True, include_code: bool = True) -> Pat
     a later permission-fixing step could be forgotten.
     """
     created = datetime.now().astimezone()
-    stamp = created.strftime("%Y%m%d-%H%M%S")
+    stamp = created.strftime("%Y%m%d-%H%M%S_%f")
     name = "tikpilot-panel-%s.tar.gz" % stamp
     root = "tikpilot-panel-%s" % stamp
     path = archive_dir() / name
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=f".{name}.", suffix=".tmp", dir=archive_dir()
+    )
+    os.close(fd)
+    temporary_path = Path(temporary_name)
 
-    with tempfile.TemporaryDirectory() as tmp:
-        db_copy = Path(tmp) / "tikpilot.db"
-        snapshot_database(db_copy)
+    try:
+        os.chmod(temporary_path, 0o600)
+        with tempfile.TemporaryDirectory() as tmp:
+            if progress_callback:
+                progress_callback("Preparing database snapshot")
+            db_copy = Path(tmp) / "tikpilot.db"
+            snapshot_database(db_copy)
 
-        notes = Path(tmp) / "README.txt"
-        notes.write_text(
-            README.format(
-                version=__version__,
-                created=created.isoformat(timespec="seconds"),
-            ),
-            encoding="utf-8",
-        )
-        notes_it = Path(tmp) / "README.it.txt"
-        notes_it.write_text(
-            README_IT.format(
-                version=__version__,
-                created=created.isoformat(timespec="seconds"),
-            ),
-            encoding="utf-8",
-        )
+            notes = Path(tmp) / "README.txt"
+            notes.write_text(
+                README.format(
+                    version=__version__,
+                    created=created.isoformat(timespec="seconds"),
+                ),
+                encoding="utf-8",
+            )
+            notes_it = Path(tmp) / "README.it.txt"
+            notes_it.write_text(
+                README_IT.format(
+                    version=__version__,
+                    created=created.isoformat(timespec="seconds"),
+                ),
+                encoding="utf-8",
+            )
 
-        device_backups = sorted(
-            item for item in settings.backup_dir.glob("*") if item.is_file()
-        ) if include_device_backups else []
+            device_backups = (
+                _device_backup_files() if include_device_backups else []
+            )
+            if progress_callback:
+                progress_callback(
+                    f"Adding router backups (0/{len(device_backups)})"
+                )
 
-        manifest = Path(tmp) / "manifest.json"
-        manifest.write_text(
-            json.dumps(
-                {
-                    "version": __version__,
-                    "created": created.isoformat(timespec="seconds"),
-                    "with_code": include_code,
-                    "with_device_backups": include_device_backups,
-                    "db_sha256": hashlib.sha256(db_copy.read_bytes()).hexdigest(),
-                    **_counts(db_copy, len(device_backups)),
-                },
-                ensure_ascii=False,
-                indent=2,
-            ) + "\n",
-            encoding="utf-8",
-        )
+            manifest = Path(tmp) / "manifest.json"
+            manifest.write_text(
+                json.dumps(
+                    {
+                        "version": __version__,
+                        "created": created.isoformat(timespec="seconds"),
+                        "with_code": include_code,
+                        "with_device_backups": include_device_backups,
+                        "db_sha256": hashlib.sha256(db_copy.read_bytes()).hexdigest(),
+                        **_counts(db_copy, len(device_backups)),
+                    },
+                    ensure_ascii=False,
+                    indent=2,
+                ) + "\n",
+                encoding="utf-8",
+            )
 
-        with tarfile.open(path, "w:gz") as archive:
-            archive.add(db_copy, arcname=f"{root}/data/tikpilot.db")
-            archive.add(notes, arcname=f"{root}/README.txt")
-            archive.add(notes_it, arcname=f"{root}/README.it.txt")
-            archive.add(manifest, arcname=f"{root}/manifest.json")
+            with tarfile.open(temporary_path, "w:gz") as archive:
+                archive.add(db_copy, arcname=f"{root}/data/tikpilot.db")
+                archive.add(notes, arcname=f"{root}/README.txt")
+                archive.add(notes_it, arcname=f"{root}/README.it.txt")
+                archive.add(manifest, arcname=f"{root}/manifest.json")
 
-            key = settings.data_dir / "fernet.key"
-            if key.exists():
-                archive.add(key, arcname=f"{root}/data/fernet.key")
+                key = settings.data_dir / "fernet.key"
+                if key.exists():
+                    archive.add(key, arcname=f"{root}/data/fernet.key")
 
-            # Do not include earlier panel archives; that would make each new
-            # archive grow rapidly.
-            for item in device_backups:
-                archive.add(item, arcname=f"{root}/data/backups/" + item.name)
-
-            if include_code:
-                for item_name in CODE_ITEMS:
-                    item = BASE_DIR / item_name
-                    if not item.exists():
-                        continue
+                # Do not include earlier panel archives; that would make each new
+                # archive grow rapidly.
+                for index, item in enumerate(device_backups, start=1):
+                    relative = item.relative_to(settings.backup_dir).as_posix()
                     archive.add(
-                        item,
-                        arcname=f"{root}/{item_name}",
-                        filter=lambda info: None if _skip(Path(info.name)) else info,
+                        item, arcname=f"{root}/data/backups/{relative}"
                     )
-    os.chmod(path, 0o600)
+                    if progress_callback:
+                        progress_callback(
+                            f"Adding router backups ({index}/{len(device_backups)})"
+                        )
+
+                if include_code:
+                    for item_name in CODE_ITEMS:
+                        item = BASE_DIR / item_name
+                        if not item.exists():
+                            continue
+                        if progress_callback:
+                            progress_callback(f"Adding panel code ({item_name})")
+                        archive.add(
+                            item,
+                            arcname=f"{root}/{item_name}",
+                            filter=lambda info: None if _skip(Path(info.name)) else info,
+                        )
+        if progress_callback:
+            progress_callback("Verifying archive")
+        _verify_archive(temporary_path)
+        if progress_callback:
+            progress_callback("Publishing archive")
+        os.replace(temporary_path, path)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     return path
 
 

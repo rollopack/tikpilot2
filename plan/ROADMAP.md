@@ -30,21 +30,19 @@ formati di backup; `./check.sh --all` completato.
 
 **Completato:** le regole pianificate per l'archivio del pannello consentono
 di includere o escludere i backup dei router. Le regole esistenti continuano
-a includerli per impostazione predefinita.
+a includerli per impostazione predefinita. Gli archivi includono i backup
+nelle sottocartelle e sono verificati prima della pubblicazione atomica, con
+permessi `600`. Le regole pianificate aggiornano il risultato alla conclusione
+del job, distinguendo completamento, errore, esito parziale e annullamento.
+La creazione manuale avviene nel dispatcher in background, con avanzamento
+consultabile e protetto dal permesso `panel.backup`.
 
-- Includere nell'archivio del pannello i file nelle sottocartelle dei router.
-- Scrivere gli archivi temporaneamente e pubblicarli solo dopo verifica,
-  preservando i permessi `600`.
-- Eseguire la creazione di archivi voluminosi come job in background, con
-  progresso consultabile senza bloccare la richiesta web.
-- Completare il flusso di ripristino Docker già pianificato nel TODO, con
-  validazione del manifest, staging, backup dei dati correnti e rollback.
-- Aggiungere indicatori per ultimo backup riuscito, backup mancanti, integrità
-  e spazio occupato.
-- Aggiornare il risultato delle regole pianificate al termine del job, indicando
-  completamento, errore, esito parziale o annullamento.
-- Proteggere copie selezionate dalla retention e distinguere lo spazio usato da
-  ciascun router e formato.
+- Completare il ripristino web Docker pianificato nel TODO, con validazione,
+  staging, backup dei dati correnti e rollback. Per i backup dei router,
+  consentire di aggiungere le copie dell'archivio o sostituire quelle esistenti,
+  anche su un volume NAS separato, preservando gli archivi del pannello.
+- Aggiungere indicatori per ultimo backup riuscito, backup mancanti e integrità.
+- Proteggere copie selezionate dalla retention.
 - Aggiungere notifiche per backup mancanti o falliti e valutare destinazioni
   secondarie, come NAS o SFTP.
 

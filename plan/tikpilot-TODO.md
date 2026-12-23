@@ -12,19 +12,28 @@ bugfix emersi dall'analisi statica e dalle prove con dati e servizi sintetici.
 
 ### Priorità alta — affidabilità operativa
 
-- [ ] **Archivio pannello: includere i backup nelle sottocartelle**
-  - La scansione attuale considera solo i file direttamente in `backups/`;
-    includere ricorsivamente i backup dei singoli dispositivi e preservare i
-    percorsi nell'archivio. Il manifest deve riportare i file effettivamente
-    inclusi.
-  - **Verifica:** un archivio di prova contiene file sintetici nella directory
-    principale e in più sottocartelle; entrambi sono presenti e ripristinabili.
-- [ ] **Archivio pannello: pubblicazione atomica**
-  - Costruire e verificare l'archivio in un file temporaneo con permessi `600`,
-    poi rinominarlo atomicamente. In caso di errore, rimuovere il temporaneo e
-    non mostrare un archivio incompleto.
-  - **Verifica:** un errore simulato durante la scrittura non lascia archivi
-    incompleti nell'elenco.
+- [x] **Archivio pannello: includere i backup nelle sottocartelle**
+  - I backup nelle sottocartelle sono inclusi mantenendo i percorsi; il manifest
+    ne riporta il numero. Gli archivi precedenti del pannello sono esclusi.
+  - **Verifica:** il contenuto sintetico nella directory principale e in più
+    sottocartelle è presente nell'archivio con i percorsi originali.
+- [x] **Archivio pannello: pubblicazione atomica**
+  - L'archivio è scritto in un file temporaneo con permessi `600`, verificato e
+    rinominato atomicamente; in caso di errore il temporaneo viene rimosso.
+  - **Verifica:** errori simulati in scrittura o verifica non pubblicano
+    archivi incompleti; è controllato anche il checksum gzip.
+- [x] **Risultato finale delle regole pianificate**
+  - Aggiornare il risultato al termine del job, distinguendo completamento,
+    fallimento, esito parziale e annullamento; includere il riepilogo dei
+    dispositivi riusciti, falliti e saltati.
+  - **Verifica:** test d'integrazione per esito parziale e annullamento prima
+    dell'avvio; il riepilogo sostituisce l'indicazione iniziale della coda.
+- [x] **Creazione asincrona degli archivi pannello**
+  - Accodare la creazione manuale nel dispatcher, mostrare le fasi di
+    avanzamento e mantenere lo stato disponibile dopo un ricaricamento.
+    Limitare la consultazione al permesso `panel.backup`.
+  - **Verifica:** la richiesta restituisce il job senza eseguire la build;
+    progressi, completamento, errore e annullamento sono verificabili via API.
 - [x] **Accodamento job atomico**
   - Inserire il job e tutti i relativi `job_items` nella stessa transazione,
     così il dispatcher non può prelevare un job ancora privo di dispositivi.
@@ -125,11 +134,22 @@ Per priorità e fasi successive, vedere [ROADMAP.md](ROADMAP.md).
   - Validare manifest, checksum, percorsi e contenuti prima di applicare;
     estrarre in staging, conservare un backup dei dati correnti e prevedere
     rollback se health check o decifratura falliscono.
+  - Per i backup dei router, offrire la scelta tra aggiungere le copie
+    dell'archivio senza eliminare le altre e sostituire quelle esistenti.
+    La sostituzione richiede una conferma esplicita aggiuntiva e una copia
+    preventiva per il rollback; preservare gli archivi in `backups/panel`.
+    Se l'archivio non contiene backup router, non offrire la sostituzione e
+    conservare le copie esistenti.
+  - Gestire anche `/data/backups` su un volume separato, ad esempio NAS,
+    senza presumere che database e backup siano sullo stesso filesystem o
+    possano essere sostituiti insieme atomicamente.
   - Applicare il restore solo dopo conferma esplicita e riavviare il processo
     senza montare il socket Docker. Conservare una procedura host-side per i
     casi in cui il pannello non si avvia.
-  - Verificare il flusso su un ambiente usa-e-getta e dati sintetici; mai usare
-    il database live o esporre l’archivio, che contiene la chiave di cifratura.
+  - Verificare aggiunta, sostituzione, archivio senza backup router, protezione
+    degli archivi pannello e rollback con volumi separati su un ambiente
+    usa-e-getta e dati sintetici; mai usare il database live o esporre
+    l’archivio, che contiene la chiave di cifratura.
 
 ## Funzionalità
 
@@ -182,9 +202,6 @@ Per priorità e fasi successive, vedere [ROADMAP.md](ROADMAP.md).
 - [ ] **Diagnostica dei processi in background**
   - Mostrare stato e ultimo ciclo di worker, monitor, scheduler e spazio disco,
     con errori recenti comprensibili all'amministratore.
-- [ ] **Esito finale dei backup pianificati**
-  - Aggiornare il risultato della regola quando il job termina, distinguendo
-    completamento, completamento parziale, errore e annullamento.
 - [ ] **Protezione delle copie importanti**
   - Consentire di escludere copie selezionate dalla retention automatica e
     mostrare lo spazio occupato per router e per tipo di archivio.

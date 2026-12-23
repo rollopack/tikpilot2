@@ -19,7 +19,15 @@ from .deps import render, render_partial, resolve_lang, templates
 router = APIRouter()
 
 
-# ------------------------------------------------------------------ запуск
+def _require_panel_archive_access(job: Any, user: dict[str, Any]) -> None:
+    """Keep panel-archive job metadata behind the archive-specific permission."""
+    if job and job["action"] == "panel_archive" and not permissions.has(
+        user, "panel.backup"
+    ):
+        raise Forbidden("You do not have permission to view panel archive jobs")
+
+
+# ------------------------------------------------------------------- launch
 @router.post("/api/jobs")
 async def start_job(request: Request, user=Depends(current_user)):
     """Queue a bulk job.
@@ -36,8 +44,8 @@ async def start_job(request: Request, user=Depends(current_user)):
     payload: dict[str, Any] = await request.json()
     action_name = payload.get("action", "")
 
-    # Право на само действие. Проверяем до всего остального: незачем
-    # разбирать параметры операции, которую запускать нельзя.
+    # Check permission for the action first; do not parse the parameters of an
+    # operation the user cannot run.
     if not permissions.can_run(user, action_name):
         raise Forbidden("You do not have permission to run this action")
 
@@ -50,8 +58,8 @@ async def start_job(request: Request, user=Depends(current_user)):
     if not device_ids:
         return JSONResponse({"error": "No devices selected"}, status_code=400)
 
-    # Явный список устройств приходит из браузера, а его можно подделать.
-    # Проверяем, что каждое из них действительно доступно этому человеку.
+    # Explicit device IDs come from the browser and can be forged. Verify that
+    # every selected device is actually available to this user.
     if not permissions.can_touch(user, device_ids):
         raise Forbidden("Some selected devices are unavailable")
 
@@ -70,7 +78,7 @@ async def start_job(request: Request, user=Depends(current_user)):
                 status_code=400,
             )
 
-    # Проверяем обязательные параметры до постановки в очередь
+    # Validate required parameters before queueing the job.
     for p in action.params:
         if p.required and not str(params.get(p.name, "")).strip():
             return JSONResponse({"error": f"Required field: {p.label}"}, status_code=400)
@@ -89,9 +97,8 @@ async def start_job(request: Request, user=Depends(current_user)):
             status_code=400,
         )
 
-    # Отложенный запуск это отдельное право. Проверяется здесь, а не только
-    # прятанием поля в форме: запрос уходит из браузера, и подделать его
-    # ничего не стоит
+    # Scheduling is a separate permission. Enforce it here, not only by hiding
+    # the form field: browser requests can be forged easily.
     try:
         scheduled_at = _parse_schedule(payload.get("scheduled_at"))
     except ValueError as exc:
@@ -109,7 +116,7 @@ async def start_job(request: Request, user=Depends(current_user)):
     log_audit(
         user["username"],
         f"Started: {action.label}",
-        # Форму слова подбираем сразу: запись уходит в журнал как есть.
+        # Choose the singular or plural form now; the audit entry is stored as-is.
         f"{len(device_ids)} {'device' if len(device_ids) == 1 else 'devices'}",
         describe_params(action, params)[:1000],
         client_ip(request),
@@ -147,10 +154,10 @@ def _parse_schedule(value: Any) -> str | None:
 
 def _resolve_targets(payload: dict[str, Any], user: dict[str, Any]) -> list[int]:
     """
-    Определить список устройств: явный перечень, группа или все сразу.
+    Resolve target devices from an explicit list, a group, or all devices.
 
-    «Все» и «вся группа» означают всё, что видит этот пользователь. Иначе
-    оператор с доступом к одной группе одним нажатием перезагрузил бы парк.
+    "All" and "the whole group" mean everything visible to this user. Otherwise,
+    an operator with access to one group could reboot the entire fleet at once.
     """
     where, params = permissions.scope_sql(user)
 
@@ -166,10 +173,10 @@ def _resolve_targets(payload: dict[str, Any], user: dict[str, Any]) -> list[int]
 
 def _job_items(job_id: int, user: dict[str, Any]) -> list[Any]:
     """
-    Строки результата задачи, доступные этому пользователю.
+    Return job result rows available to this user.
 
-    Задача могла охватить весь парк, а человек видит одну группу. Показывать
-    ему имена и ошибки чужих точек незачем.
+    A job may cover the whole fleet while the user can see only one group.
+    There is no reason to show them names and errors from other sites.
     """
     where, params = permissions.scope_sql(user)
     if not where:
@@ -188,32 +195,37 @@ def _job_items(job_id: int, user: dict[str, Any]) -> list[Any]:
 @router.post("/api/jobs/{job_id}/cancel")
 async def cancel(request: Request, job_id: int, user=Depends(require("jobs.cancel"))):
     """
-    Отменить задачу: незапущенные устройства будут пропущены.
+    Cancel a job; devices that have not started will be skipped.
 
-    В ответе итоговое состояние. Оно разное: отложенная задача закрывается
-    сразу, а идущая доводит до конца устройства, которые уже в работе.
-    Интерфейсу нужно сказать человеку, что именно произошло.
+    Return the final state. A pending job closes immediately, while a running
+    job finishes devices that are already in progress. The UI needs to report
+    which outcome occurred.
     """
+    job = query_one("SELECT action FROM jobs WHERE id = ?", (job_id,))
+    _require_panel_archive_access(job, user)
     worker.cancel_job(job_id)
     row = query_one("SELECT status FROM jobs WHERE id = ?", (job_id,))
     log_audit(user["username"], "Job cancelled", str(job_id), ip=client_ip(request))
     return {"ok": True, "status": row["status"] if row else "", "job_id": job_id}
 
 
-# ---------------------------------------------------------------- страницы
+# ------------------------------------------------------------------- pages
 @router.get("/jobs")
 async def jobs_page(request: Request, user=Depends(current_user)):
-    """История массовых задач."""
+    """History of bulk jobs."""
     rows = query("SELECT * FROM jobs ORDER BY id DESC LIMIT 200")
+    if not permissions.has(user, "panel.backup"):
+        rows = [row for row in rows if row["action"] != "panel_archive"]
     return render("jobs.html", request, user, active="jobs", jobs=rows)
 
 
 @router.get("/jobs/{job_id}")
 async def job_detail(request: Request, job_id: int, user=Depends(current_user)):
-    """Детали задачи с построчным результатом по устройствам."""
+    """Job details with a per-device result."""
     job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     if job is None:
         return RedirectResponse("/jobs", status_code=303)
+    _require_panel_archive_access(job, user)
     items = _job_items(job_id, user)
     raw = json.loads(job["params_json"] or "{}")
     raw.pop("_job_id", None)
@@ -223,13 +235,12 @@ async def job_detail(request: Request, job_id: int, user=Depends(current_user)):
 
 def _named_params(action_name: str, raw: dict) -> list[dict]:
     """
-    Параметры задачи с человеческими подписями.
+    Return job parameters with readable labels.
 
-    Ключи из формы (`script_name`, `kind`) понятны тому, кто писал
-    действие, а не тому, кто через неделю разбирается, что именно
-    запускали. Подписи и значения выпадающих списков берём из описания
-    действия. Если действие с тех пор переименовали или удалили,
-    показываем ключ как есть: страница задачи должна открываться всегда.
+    Form keys such as `script_name` and `kind` make sense to the action's
+    author, but not necessarily to someone reviewing the job later. Use labels
+    and option values from the action description. If an action was renamed or
+    removed, show the key unchanged so its job page remains accessible.
     """
     try:
         action = get_action(str(action_name))
@@ -244,15 +255,15 @@ def _named_params(action_name: str, raw: dict) -> list[dict]:
         param = known.get(key)
         text = str(value)
         label = param.label if param else key
-        # Подпись из списка это наша же строка, её надо переводить.
-        # Всё остальное человек вписал сам, и трогать это нельзя
+        # Option labels are application-authored and should be translated.
+        # Other values were entered by the user and must remain unchanged.
         translate = False
         if param is not None and param.options:
             text = dict(param.options).get(text, text)
             translate = True
         elif param is not None and param.type == "device":
-            # В параметрах лежит номер точки. «Куда мерить: 51» не говорит
-            # ничего даже тому, кто эту задачу и запускал
+            # The parameter contains a device ID; resolve it to a name so the
+            # value is meaningful even to the person who started the job.
             text = _device_name(text) or text
         if key == "_scheduled_keep":
             label = "Copies to keep per device"
@@ -263,10 +274,11 @@ def _named_params(action_name: str, raw: dict) -> list[dict]:
 
 @router.get("/api/jobs/{job_id}")
 async def job_status(job_id: int, user=Depends(current_user)):
-    """Компактный JSON с прогрессом — опрашивается страницей задачи."""
+    """Return compact job progress JSON polled by the job page."""
     job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     if job is None:
         return JSONResponse({"error": "Job not found"}, status_code=404)
+    _require_panel_archive_access(job, user)
     data = dict(job)
     data.pop("params_json", None)
     return data
@@ -274,7 +286,9 @@ async def job_status(job_id: int, user=Depends(current_user)):
 
 @router.get("/jobs/{job_id}/items")
 async def job_items_fragment(request: Request, job_id: int, user=Depends(current_user)):
-    """HTML-фрагмент с результатами — подгружается при опросе прогресса."""
+    """Return the HTML result fragment loaded by the progress poller."""
+    job = query_one("SELECT action FROM jobs WHERE id = ?", (job_id,))
+    _require_panel_archive_access(job, user)
     items = _job_items(job_id, user)
     return render_partial("partials/job_items.html", request, user, items=items)
 
@@ -282,10 +296,10 @@ async def job_items_fragment(request: Request, job_id: int, user=Depends(current
 @router.get("/api/actions")
 async def actions_list(request: Request, user=Depends(current_user)):
     """
-    Описание всех доступных массовых действий (для отрисовки форм).
+    Describe all available bulk actions for rendering their forms.
 
-    Диалог рисуется на стороне браузера, поэтому названия и подписи полей
-    переводим здесь: до шаблонов они не доходят.
+    The browser renders the dialog, so translate action names and field labels
+    here; they do not pass through the templates.
     """
     from .. import i18n
     from ..actions import action_to_dict
@@ -314,5 +328,5 @@ async def actions_list(request: Request, user=Depends(current_user)):
             item["params"] = params
         return item
 
-    # Показываем только то, что человеку разрешено запускать
+    # Show only actions the user is permitted to run.
     return [localize(action_to_dict(a)) for a in permissions.allowed_actions(user)]
