@@ -327,6 +327,14 @@ docker start tikpilot2</pre>
             Back up the destination data before replacing it. Sign in with the account stored
             in the restored database.
         </div>
+        <div id="panel-backup-progress" class="hint" role="status" aria-live="polite"
+             {% if not panel_archive_jobs %}hidden{% endif %}>
+            {% for job in panel_archive_jobs %}
+            <p data-panel-backup-job="{{ job.id }}">
+                <span data-panel-backup-message>{{ job.result or _("Building the archive, this may take a while") }}</span>
+            </p>
+            {% endfor %}
+        </div>
         <div class="btn-row" style="margin-top:9px">
             <button class="btn primary" onclick="makePanelBackup(true)">Build the archive</button>
             <button class="btn" onclick="makePanelBackup(false)">Database and settings only</button>
@@ -494,12 +502,46 @@ docker start tikpilot2</pre>
 
     /* ---------------------------------------------------------- panel archive */
 
+    function watchPanelBackupJob(jobId, row) {
+        const message = row.querySelector('[data-panel-backup-message]');
+        async function refresh() {
+            try {
+                const job = await api(`/api/panel-backup/jobs/${jobId}`);
+                if (job.status === 'pending' || job.status === 'running') {
+                    message.textContent = job.progress || T('Building the archive, this may take a while');
+                    window.setTimeout(refresh, 1000);
+                    return;
+                }
+                if (job.item_status === 'ok') {
+                    message.textContent = `${job.archive_name} (${job.size ?? ''} bytes)`;
+                    toast(T('Done'), 'ok');
+                    window.setTimeout(() => window.location.reload(), 1000);
+                    return;
+                }
+                message.textContent = job.result || T('Error');
+                toast(message.textContent, 'error');
+            } catch (err) {
+                message.textContent = err.message;
+                toast(err.message, 'error');
+            }
+        }
+        refresh();
+    }
+
     async function makePanelBackup(includeBackups) {
         if (!confirm(T('Build the archive? It will carry every router password in recoverable form.'))) { return; }
-        toast(T('Building the archive, this may take a while'), '');
         try {
-            await api('/api/panel-backup', { json: { include_backups: includeBackups } });
-            window.location.reload();
+            const result = await api('/api/panel-backup', { json: { include_backups: includeBackups } });
+            const container = document.getElementById('panel-backup-progress');
+            container.hidden = false;
+            const row = document.createElement('p');
+            row.dataset.panelBackupJob = result.job_id;
+            const message = document.createElement('span');
+            message.dataset.panelBackupMessage = '';
+            message.textContent = T('Building the archive, this may take a while');
+            row.appendChild(message);
+            container.appendChild(row);
+            watchPanelBackupJob(result.job_id, row);
         } catch (err) { toast(err.message, 'error'); }
     }
 
@@ -513,5 +555,8 @@ docker start tikpilot2</pre>
 
     ruleTargetChanged();
     updateBackupSelection();
+    document.querySelectorAll('[data-panel-backup-job]').forEach(row => {
+        watchPanelBackupJob(row.dataset.panelBackupJob, row);
+    });
 </script>
 {% endblock %}

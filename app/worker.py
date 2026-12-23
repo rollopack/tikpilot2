@@ -42,6 +42,11 @@ from .mikrotik import DeviceError, MikroTik
 
 log = logging.getLogger("tikpilot.worker")
 
+
+class _PanelArchiveCancelled(Exception):
+    """Internal signal used to stop an archive build between stages."""
+
+
 # Wake the dispatcher as soon as a new job is queued.
 _wakeup = threading.Event()
 _stop = threading.Event()
@@ -145,6 +150,46 @@ def create_job(
     return job_id
 
 
+def create_panel_archive_job(include_device_backups: bool, username: str) -> int:
+    """Queue one panel-archive task for the background dispatcher."""
+    conn = get_conn()
+    with write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            active = conn.execute(
+                "SELECT id FROM jobs WHERE action = 'panel_archive' "
+                "AND status IN ('pending', 'running') LIMIT 1"
+            ).fetchone()
+            if active:
+                raise ValueError("A panel archive is already being built")
+
+            job_id = execute(
+                "INSERT INTO jobs (action, action_label, params_json, username, "
+                "status, total, created_at) VALUES (?, ?, ?, ?, 'pending', 1, ?)",
+                (
+                    "panel_archive",
+                    "Build panel archive",
+                    json.dumps(
+                        {"include_device_backups": include_device_backups},
+                        ensure_ascii=False,
+                    ),
+                    username,
+                    utcnow(),
+                ),
+            )
+            execute(
+                "INSERT INTO job_items (job_id, device_name, status, result) "
+                "VALUES (?, ?, 'pending', ?)",
+                (job_id, "Panel archive", "Queued"),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    notify()
+    return job_id
+
+
 def cancel_job(job_id: int) -> None:
     """
     Cancel a job.
@@ -177,6 +222,13 @@ def cancel_job(job_id: int) -> None:
             (utcnow(), job_id),
         )
         execute("UPDATE jobs SET done = total WHERE id = ?", (job_id,))
+        job = query_one(
+            "SELECT schedule_id, action FROM jobs WHERE id = ?", (job_id,)
+        )
+        if job and job["schedule_id"] and job["action"] == "backup":
+            _update_scheduled_backup_result(
+                job_id, int(job["schedule_id"]), "cancelled"
+            )
 
 
 # ------------------------------------------------------------------- loops
@@ -379,6 +431,105 @@ def _schedule_result(schedule_id: int, text: str) -> None:
     execute("UPDATE backup_schedules SET last_result = ? WHERE id = ?", (text, schedule_id))
 
 
+def _update_scheduled_backup_result(
+    job_id: int, schedule_id: int, status: str, retention_error: bool = False,
+) -> None:
+    """Replace the queued schedule message with its final job outcome."""
+    counts = query_one(
+        "SELECT "
+        "SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS ok_count, "
+        "SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS fail_count, "
+        "SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END) AS skipped_count "
+        "FROM job_items WHERE job_id = ?",
+        (job_id,),
+    )
+    ok_count = int(counts["ok_count"] or 0) if counts else 0
+    fail_count = int(counts["fail_count"] or 0) if counts else 0
+    skipped_count = int(counts["skipped_count"] or 0) if counts else 0
+
+    if status == "cancelled":
+        outcome = "cancelled"
+    elif fail_count and not ok_count:
+        outcome = "failed"
+    elif fail_count or skipped_count or retention_error:
+        outcome = "partial"
+    else:
+        outcome = "completed"
+
+    result = (
+        f"Job {job_id}: {outcome}; {ok_count} succeeded, "
+        f"{fail_count} failed, {skipped_count} skipped"
+    )
+    if retention_error:
+        result += "; retention cleanup failed"
+    _schedule_result(schedule_id, result)
+
+
+def _run_panel_archive_job(job: dict[str, Any]) -> None:
+    """Build a queued panel archive and persist its progress and outcome."""
+    from . import panelbackup
+
+    job_id = int(job["id"])
+    item = query_one(
+        "SELECT id FROM job_items WHERE job_id = ? ORDER BY id LIMIT 1",
+        (job_id,),
+    )
+    if item is None:
+        execute(
+            "UPDATE jobs SET status='done', fail_count=1, done=1, finished_at=? "
+            "WHERE id = ?",
+            (utcnow(), job_id),
+        )
+        return
+
+    item_id = int(item["id"])
+    execute(
+        "UPDATE job_items SET status='running', started_at=?, result=? WHERE id=?",
+        (utcnow(), "Preparing archive", item_id),
+    )
+
+    def report_progress(message: str) -> None:
+        if _is_cancelled(job_id):
+            raise _PanelArchiveCancelled
+        execute("UPDATE job_items SET result=? WHERE id=?", (message, item_id))
+
+    job_status = "done"
+    try:
+        params = json.loads(job["params_json"] or "{}")
+        path = panelbackup.build(
+            include_device_backups=bool(params.get("include_device_backups", True)),
+            progress_callback=report_progress,
+        )
+        result = path.name
+        item_status = "ok"
+        ok_count, fail_count = 1, 0
+        audit_action = "Panel archive job completed"
+    except _PanelArchiveCancelled:
+        result = "Job cancelled"
+        item_status = "skipped"
+        ok_count, fail_count = 0, 0
+        job_status = "cancelled"
+        audit_action = "Panel archive job cancelled"
+    except Exception as exc:  # noqa: BLE001 - expose archive failures to authorized users
+        log.exception("Panel archive job %s failed", job_id)
+        result = f"Error: {exc}"
+        item_status = "error"
+        ok_count, fail_count = 0, 1
+        audit_action = "Panel archive job failed"
+
+    finished = utcnow()
+    execute(
+        "UPDATE job_items SET status=?, result=?, finished_at=? WHERE id=?",
+        (item_status, result, finished, item_id),
+    )
+    execute(
+        "UPDATE jobs SET status=?, done=1, ok_count=?, fail_count=?, finished_at=? "
+        "WHERE id=?",
+        (job_status, ok_count, fail_count, finished, job_id),
+    )
+    log_audit(job["username"] or "", audit_action, str(job_id), result)
+
+
 def _run_job(job_id: int) -> None:
     """Run a whole job by distributing its devices across the worker pool."""
     claimed = execute_changes(
@@ -391,6 +542,10 @@ def _run_job(job_id: int) -> None:
 
     job = query_one("SELECT * FROM jobs WHERE id = ?", (job_id,))
     if job is None:
+        return
+
+    if job["action"] == "panel_archive":
+        _run_panel_archive_job(dict(job))
         return
 
     log.info("Job %s “%s”: started, %s devices (started by %s)",
@@ -407,6 +562,10 @@ def _run_job(job_id: int) -> None:
             "UPDATE job_items SET status='error', result=? WHERE job_id=?",
             (str(exc), job_id),
         )
+        if job["schedule_id"] and job["action"] == "backup":
+            _update_scheduled_backup_result(
+                job_id, int(job["schedule_id"]), "done"
+            )
         return
 
     params = json.loads(job["params_json"] or "{}")
@@ -456,6 +615,7 @@ def _run_job(job_id: int) -> None:
              job_id, job["action_label"],
              "cancelled" if final_status == "cancelled" else "completed",
              totals["ok_count"], totals["fail_count"])
+    retention_error = False
     if job["schedule_id"] and job["action"] == "backup":
         try:
             keep = params.get("_scheduled_keep")
@@ -486,6 +646,7 @@ def _run_job(job_id: int) -> None:
                 job["schedule_id"], keep, removed_total, len(backup_devices),
             )
         except Exception:  # noqa: BLE001 - keep the job status visible; log cleanup failure
+            retention_error = True
             log.exception("Schedule %s backup retention failed", job["schedule_id"])
 
     # The job page must not report completion until scheduled retention has
@@ -494,6 +655,13 @@ def _run_job(job_id: int) -> None:
         "UPDATE jobs SET status=?, finished_at=? WHERE id=?",
         (final_status, utcnow(), job_id),
     )
+    if job["schedule_id"] and job["action"] == "backup":
+        _update_scheduled_backup_result(
+            job_id,
+            int(job["schedule_id"]),
+            final_status,
+            retention_error=retention_error,
+        )
 
 def _is_cancelled(job_id: int) -> bool:
     """Return whether cancellation has been requested for a job."""

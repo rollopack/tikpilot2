@@ -577,11 +577,22 @@ def test_failed_item_insert_rolls_back_job_creation(client, router, monkeypatch)
 
 def test_cancelled_pending_job_cannot_be_claimed_again(client, router):
     from app import worker
+    from app.database import execute
 
     device_id = _add_device(client, router, "cancel-claim")
+    response = client.post("/api/backup-schedules", json={
+        "target": "all", "at_time": "03:00",
+    })
+    assert response.status_code == 200, response.text
+    rule = query_one("SELECT id FROM backup_schedules ORDER BY id DESC LIMIT 1")
     job_id = worker.create_job(
-        "check", [device_id], {}, "phase1-cancel",
+        "backup", [device_id], {}, "phase1-cancel",
         scheduled_at="2099-01-01 00:00:00",
+        schedule_id=int(rule["id"]),
+    )
+    execute(
+        "UPDATE backup_schedules SET last_result = ? WHERE id = ?",
+        (f"Job {job_id}, devices: 1", rule["id"]),
     )
 
     worker.cancel_job(job_id)
@@ -592,6 +603,11 @@ def test_cancelled_pending_job_cannot_be_claimed_again(client, router):
     assert job["status"] == "cancelled"
     assert job["done"] == job["total"] == 1
     assert item["status"] == "skipped"
+    result = query_one(
+        "SELECT last_result FROM backup_schedules WHERE id = ?", (rule["id"],)
+    )["last_result"]
+    assert "cancelled" in result.lower()
+    assert "1 skipped" in result
 
 
 def test_job_is_claimed_only_once(client, router, monkeypatch):
@@ -1483,6 +1499,10 @@ def test_scheduled_retention_prunes_successful_devices_only(
         "scheduler",
         schedule_id=int(rule["id"]),
     )
+    execute(
+        "UPDATE backup_schedules SET last_result = ? WHERE id = ?",
+        (f"Job {job_id}, devices: 2", rule["id"]),
+    )
 
     paths = {}
     orphan_paths = {}
@@ -1547,6 +1567,11 @@ def test_scheduled_retention_prunes_successful_devices_only(
     assert orphan_paths[successful_name].exists() is False
     assert orphan_paths["retention-failed"].exists()
     assert unrelated_path is not None and unrelated_path.exists()
+    schedule_result = query_one(
+        "SELECT last_result FROM backup_schedules WHERE id = ?", (rule["id"],)
+    )["last_result"]
+    assert "partial" in schedule_result.lower()
+    assert "1 succeeded" in schedule_result and "1 failed" in schedule_result
 
 
 def test_backup_downloaded_over_sftp(client, router, monkeypatch):
@@ -11052,16 +11077,23 @@ def test_manual_panel_archives_wait_for_the_next_scheduled_prune(
         "tikpilot-panel-20260102-000000.tar.gz",
     ))
 
-    def build(include_device_backups=True, include_code=True):
+    def build(
+        include_device_backups=True, include_code=True, progress_callback=None,
+    ):
         path = archive_dir / next(new_names)
         path.write_bytes(b"new")
         return path
 
     monkeypatch.setattr(panelbackup, "build", build)
+    monkeypatch.setattr(worker, "notify", lambda: None)
 
     response = client.post("/api/panel-backup", json={"include_backups": False})
-    assert response.status_code == 200, response.text
-    manual_name = response.json()["name"]
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+    worker._run_job(job_id)
+    manual_name = client.get(
+        f"/api/panel-backup/jobs/{job_id}"
+    ).json()["archive_name"]
     assert len(panelbackup.listing()) == 4
 
     scheduled = client.post("/api/backup-schedules", json={
@@ -11285,7 +11317,7 @@ def test_panel_archive_holds_everything_needed(client, router, tmp_path, monkeyp
     import tempfile
     from pathlib import Path
 
-    from app import panelbackup
+    from app import panelbackup, worker
 
     # Never let this test archive the repository's real environment or source tree.
     code_root = tmp_path / "code"
@@ -11297,12 +11329,18 @@ def test_panel_archive_holds_everything_needed(client, router, tmp_path, monkeyp
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("synthetic test artifact\n", encoding="utf-8")
     monkeypatch.setattr(panelbackup, "BASE_DIR", code_root)
+    monkeypatch.setattr(worker, "notify", lambda: None)
 
     _add_device(client, router, "archive-device")
 
     r = client.post("/api/panel-backup", json={"include_backups": False})
-    assert r.status_code == 200, r.text
-    name = r.json()["name"]
+    assert r.status_code == 202, r.text
+    job_id = r.json()["job_id"]
+    worker._run_job(job_id)
+    status = client.get(f"/api/panel-backup/jobs/{job_id}")
+    assert status.status_code == 200, status.text
+    assert status.json()["item_status"] == "ok"
+    name = status.json()["archive_name"]
 
     path = panelbackup.resolve(name)
     assert path is not None and path.exists()
@@ -11364,17 +11402,144 @@ def test_panel_archive_holds_everything_needed(client, router, tmp_path, monkeyp
     assert panelbackup.resolve(name) is None
 
 
-def test_panel_archive_needs_its_own_right(client, router):
+def test_manual_panel_archive_runs_in_background_and_exposes_progress(
+    client, router, tmp_path, monkeypatch,
+):
+    """The request queues archive work; the authorized API reports its progress."""
+    from threading import Event, Thread
+
+    from app import panelbackup, worker
+
+    entered_build = Event()
+    finish_build = Event()
+    archive_root = tmp_path / "panel"
+    archive_root.mkdir()
+    archive_path = archive_root / "tikpilot-panel-synthetic.tar.gz"
+    monkeypatch.setattr(worker, "notify", lambda: None)
+    monkeypatch.setattr(panelbackup, "archive_dir", lambda: archive_root)
+
+    def slow_build(include_device_backups=True, progress_callback=None):
+        assert progress_callback is not None
+        progress_callback("Verifying archive")
+        entered_build.set()
+        assert finish_build.wait(timeout=5)
+        archive_path.write_bytes(b"verified synthetic archive")
+        return archive_path
+
+    monkeypatch.setattr(panelbackup, "build", slow_build)
+    response = client.post("/api/panel-backup", json={"include_backups": True})
+
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+    assert not entered_build.is_set()
+    assert client.post(
+        "/api/panel-backup", json={"include_backups": False}
+    ).status_code == 409
+    page = client.get("/backups").text
+    assert f'data-panel-backup-job="{job_id}"' in page
+    assert 'role="status" aria-live="polite"' in page
+
+    job_thread = Thread(target=worker._run_job, args=(job_id,))
+    job_thread.start()
+    try:
+        assert entered_build.wait(timeout=5)
+        status = client.get(f"/api/panel-backup/jobs/{job_id}")
+        assert status.status_code == 200, status.text
+        assert status.json()["status"] == "running"
+        assert status.json()["progress"] == "Verifying archive"
+    finally:
+        finish_build.set()
+        job_thread.join(timeout=5)
+
+    assert not job_thread.is_alive()
+    status = client.get(f"/api/panel-backup/jobs/{job_id}").json()
+    assert status["status"] == "done"
+    assert status["item_status"] == "ok"
+    assert status["archive_name"] == archive_path.name
+    assert status["size"] == archive_path.stat().st_size
+
+
+def test_panel_archive_background_job_exposes_build_error(client, router, monkeypatch):
+    """A failed archive build is visible as an error without publishing a file."""
+    from app import panelbackup, worker
+
+    monkeypatch.setattr(worker, "notify", lambda: None)
+
+    def fail_build(include_device_backups=True, progress_callback=None):
+        raise OSError("synthetic archive failure")
+
+    monkeypatch.setattr(panelbackup, "build", fail_build)
+    response = client.post("/api/panel-backup", json={})
+
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+    worker._run_job(job_id)
+
+    status = client.get(f"/api/panel-backup/jobs/{job_id}").json()
+    assert status["status"] == "done"
+    assert status["item_status"] == "error"
+    assert status["result"] == "Error: synthetic archive failure"
+    assert status.get("archive_name") is None
+
+
+def test_running_panel_archive_job_can_be_cancelled(client, router, monkeypatch):
+    """A cancellation request is observed at the next archive progress stage."""
+    from threading import Event, Thread
+
+    from app import panelbackup, worker
+
+    entered_build = Event()
+    continue_build = Event()
+    monkeypatch.setattr(worker, "notify", lambda: None)
+
+    def slow_build(include_device_backups=True, progress_callback=None):
+        progress_callback("Adding router backups (0/1)")
+        entered_build.set()
+        assert continue_build.wait(timeout=5)
+        progress_callback("Verifying archive")
+        raise AssertionError("cancelled build should not continue")
+
+    monkeypatch.setattr(panelbackup, "build", slow_build)
+    response = client.post("/api/panel-backup", json={})
+    assert response.status_code == 202, response.text
+    job_id = response.json()["job_id"]
+
+    job_thread = Thread(target=worker._run_job, args=(job_id,))
+    job_thread.start()
+    try:
+        assert entered_build.wait(timeout=5)
+        worker.cancel_job(job_id)
+    finally:
+        continue_build.set()
+        job_thread.join(timeout=5)
+
+    assert not job_thread.is_alive()
+    status = client.get(f"/api/panel-backup/jobs/{job_id}").json()
+    assert status["status"] == "cancelled"
+    assert status["item_status"] == "skipped"
+    assert status["result"] == "Job cancelled"
+
+
+def test_panel_archive_needs_its_own_right(client, router, monkeypatch):
     """
     Архив панели закрыт отдельным правом.
 
     Права видеть и скачивать бэкапы устройств для него мало: в архиве
     лежат пароли всех роутеров сразу.
     """
+    from app import worker
+
     _make_user(client, "backuponly", ["backups.view", "backups.download"])
+    monkeypatch.setattr(worker, "notify", lambda: None)
+    job_id = worker.create_panel_archive_job(True, "admin")
 
     with _as("backuponly") as limited:
         assert limited.post("/api/panel-backup", json={}).status_code == 403
+        assert limited.get(
+            f"/api/panel-backup/jobs/{job_id}"
+        ).status_code == 403
+        assert limited.get(f"/api/jobs/{job_id}").status_code == 403
+        assert limited.get(f"/jobs/{job_id}").status_code == 403
         assert limited.get("/panel-backup/tikpilot-panel-x.tar.gz").status_code == 403
         # И расписание тоже не его дело
         assert limited.post("/api/backup-schedules", json={

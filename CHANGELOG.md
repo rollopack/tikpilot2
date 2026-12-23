@@ -9,15 +9,22 @@ This changelog covers the independent Tikpilot² release line.
 - Scheduled panel-archive rules can include or exclude router backups. Existing
   rules continue to include them by default, and the selected option is shown
   in the schedule list.
+- Manual panel-archive builds run as background jobs with visible progress.
 
 ### Changed
 
+- Scheduled backup rules show the final job outcome and device counts.
 - Split standalone tests for schedules, panel backups, configuration comparison,
   and traffic counters into focused modules. Translation checks remain in
   `check.sh`.
 - Reduced fast-suite runtime by using a lower bcrypt cost only for synthetic
   integration accounts and limiting the scheduled-retention test to its target
   device.
+
+### Fixed
+
+- Panel archives include router backups in device subdirectories.
+- Panel archives are verified before atomic publication with private permissions.
 
 ### Removed
 
