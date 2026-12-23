@@ -122,8 +122,8 @@ async def lifespan(_app: FastAPI):
             )
     yield
     syslog.stop()
-    monitor.stop()
     worker.stop()
+    monitor.stop()
 
 
 app = FastAPI(

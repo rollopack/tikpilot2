@@ -24,7 +24,7 @@ import socket
 import threading
 import time
 from contextlib import contextmanager
-from typing import Any
+from typing import Any, Callable
 
 from .config import settings
 from .crypto import decrypt
@@ -34,6 +34,10 @@ log = logging.getLogger("tikpilot.sessions")
 
 # Read-only liveness check; returns one row and changes no device state.
 PING_COMMAND = "/system/identity/print"
+
+
+class SessionPermissionDenied(Exception):
+    """The caller no longer has permission to use the device session."""
 
 
 class SessionPool:
@@ -143,8 +147,45 @@ class SessionPool:
             lock.release()
 
     # --------------------------------------------------------- session lease
+    def try_reserve(self, device_id: int) -> threading.Lock | None:
+        """Reserve a session without blocking; the caller must release the lock."""
+        lock = self._lock_for(device_id)
+        return lock if lock.acquire(blocking=False) else None
+
     @contextmanager
-    def borrow(self, device: dict[str, Any]):
+    def reserve_monitor(self, device_id: int):
+        """Guard a one-shot monitor probe against concurrent job operations."""
+        lock = self._lock_for(device_id)
+        acquired = lock.acquire(timeout=settings.monitor_session_timeout)
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                lock.release()
+
+    @contextmanager
+    def reserve_external(
+        self, device_id: int, *, cancelled: Callable[[], bool] | None = None,
+    ):
+        """Reserve a device while an operation uses a separate connection."""
+        lock = self._lock_for(device_id)
+        while True:
+            if cancelled is not None and cancelled():
+                yield False
+                return
+            if lock.acquire(timeout=0.1):
+                break
+        try:
+            yield not (cancelled is not None and cancelled())
+        finally:
+            lock.release()
+
+    @contextmanager
+    def borrow(
+        self, device: dict[str, Any], *,
+        before_connect: Callable[[], bool] | None = None,
+        reserved: bool = False,
+    ):
         """
         Temporarily lend a session to a bulk operation.
 
@@ -159,9 +200,12 @@ class SessionPool:
         """
         device_id = device["id"]
         lock = self._lock_for(device_id)
-        lock.acquire()
+        if not reserved:
+            lock.acquire()
         session = None
         try:
+            if before_connect is not None and not before_connect():
+                raise SessionPermissionDenied
             session = self._sessions.get(device_id)
             if session is None or not session.alive:
                 if session is not None:
@@ -179,7 +223,8 @@ class SessionPool:
                 else:
                     # The connection did not survive the operation.
                     self._forget(device_id)
-            lock.release()
+            if not reserved:
+                lock.release()
 
     # ------------------------------------------------------------ connection
     def _connect(self, device: dict[str, Any]) -> MikroTik:

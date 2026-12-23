@@ -1,7 +1,6 @@
-{# Строки с результатами выполнения задачи по каждому устройству.
-   Обновляются по таймеру, пока задача выполняется. #}
+{# Per-device results refresh while the job is running. #}
 {% for it in items %}
-<tr>
+<tr{% if it.status == 'error' and it.device_id %} data-retryable="true"{% endif %}{% if it.status == 'skipped' and it.result == 'Stopped after reaching the failure limit' %} data-failure-limit-stop="true"{% endif %}>
     <td>
         {% if it.device_id %}<a href="/devices/{{ it.device_id }}">{{ it.device_name }}</a>
         {% else %}{{ it.device_name }}{% endif %}

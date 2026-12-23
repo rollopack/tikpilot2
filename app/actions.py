@@ -1391,7 +1391,7 @@ def act_check_updates(mt: MikroTik, device: dict[str, Any], params: dict[str, An
             help="The download happens without a reboot, so the device keeps working throughout. Be generous on a thin link: 1800 s is 30 minutes.",
         ),
         ActionParam(
-            "wait_back", "Device return wait, seconds", "text", default="420",
+            "wait_back", "Device return wait, seconds", "text", default="360",
             help="0: do not wait. A normal reboot takes 60–180 seconds.",
         ),
         ActionParam(
@@ -1399,11 +1399,15 @@ def act_check_updates(mt: MikroTik, device: dict[str, Any], params: dict[str, An
             help="Requires one more reboot. Do it when you have access to the site.",
         ),
         ActionParam(
-            "batch_size", "Upgrade in batches of, devices", "text", default="5",
+            "batch_size", "Upgrade in batches of, devices", "text", default="20",
             help="0: all at once. Batches are safer: you have time to stop if something goes wrong.",
         ),
         ActionParam(
-            "batch_pause", "Pause between batches, seconds", "text", default="120",
+            "batch_pause", "Pause between batches, seconds", "text", default="10",
+        ),
+        ActionParam(
+            "failure_limit", "Stop after device errors", "text", default="0",
+            help="0: disabled. Timeouts count as errors; devices already started finish.",
         ),
     ],
 )

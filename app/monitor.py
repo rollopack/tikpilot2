@@ -205,14 +205,20 @@ def run_cycle(full: bool = False, stop_event: threading.Event | None = None) -> 
 
 # ------------------------------------------------------------- проверки
 def _check_device(device: dict[str, Any], full: bool) -> None:
-    """Проверить одно устройство и обновить его статус."""
+    """Check one device and update its status unless it is busy."""
     try:
-        alive, error = _full_poll(device) if full else _quick_check(device)
-        if alive is None:
-            # Сессия занята массовой задачей — статус не трогаем
-            return
-        apply_result(device, alive, error)
-    except Exception:  # noqa: BLE001 — сбой на одном устройстве не ломает цикл
+        if settings.monitor_probe_method == "tcp":
+            with pool.reserve_monitor(device["id"]) as acquired:
+                if not acquired:
+                    return
+                alive, error = _full_poll(device) if full else _quick_check(device)
+                if alive is not None:
+                    apply_result(device, alive, error)
+        else:
+            alive, error = _full_poll(device) if full else _quick_check(device)
+            if alive is not None:
+                apply_result(device, alive, error)
+    except Exception:  # noqa: BLE001 - one failure must not stop the cycle
         log.exception("Device check failed for %s", device.get("host"))
 
 

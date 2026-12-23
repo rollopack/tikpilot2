@@ -2,10 +2,15 @@
 
 This changelog covers the independent Tikpilot² release line.
 
-## 1.2.5 — Panel archive scheduling and test suite maintenance
+## 1.3.0 — Concurrent jobs and upgrades
 
 ### Added
 
+- Finished jobs can retry their visible failed devices, subject to current
+  permissions and device access.
+- RouterOS upgrades can stop starting devices after a configured number of
+  errors or timeouts.
+- Running jobs show an approximate remaining time once progress is available.
 - Scheduled panel-archive rules can include or exclude router backups. Existing
   rules continue to include them by default, and the selected option is shown
   in the schedule list.
@@ -13,6 +18,20 @@ This changelog covers the independent Tikpilot² release line.
 
 ### Changed
 
+- Jobs can run concurrently within a shared device-operation limit. Serial
+  actions run exclusively, and waiting devices show their queue reason.
+- Independent jobs can advance while earlier jobs wait for shared routers.
+- Jobs on independent routers can advance while other jobs pause between
+  batches.
+- Jobs on independent routers can advance while other jobs wait for monitoring
+  sessions.
+- Devices in the same batch can proceed while a monitoring session is busy;
+  later batches still wait for the current batch to finish.
+- Queued jobs identify when they are waiting for an available job slot.
+- Graceful shutdown waits for active operations, marks waiting items in running
+  jobs as interrupted, and leaves unstarted jobs queued.
+- The RouterOS update form defaults to 20 devices per batch, a 10-second batch
+  pause, and a 360-second return wait.
 - Scheduled backup rules show the final job outcome and device counts.
 - Split standalone tests for schedules, panel backups, configuration comparison,
   and traffic counters into focused modules. Translation checks remain in
@@ -23,6 +42,10 @@ This changelog covers the independent Tikpilot² release line.
 
 ### Fixed
 
+- Scheduled backup retention is completed before another job can use the same
+  router, and older scheduled runs cannot overwrite newer outcomes.
+- Monitoring avoids the secondary router during speed tests in both session
+  and TCP modes.
 - Panel archives include router backups in device subdirectories.
 - Panel archives are verified before atomic publication with private permissions.
 
