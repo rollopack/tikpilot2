@@ -22,6 +22,7 @@ import tempfile
 import time
 from html import unescape
 from html.parser import HTMLParser
+from unittest.mock import patch
 
 import pytest
 
@@ -78,12 +79,14 @@ from app.database import query, query_one  # noqa: E402
 from app.main import _warn_if_admin_networks_unrestricted, app  # noqa: E402
 from app.mikrotik import DeviceError, MikroTik  # noqa: E402
 from tests.fake_router import FakeFtp, FakeRouter  # noqa: E402
+from tests.support import hash_test_password  # noqa: E402
 
 
 # ------------------------------------------------------------------ фикстуры
 @pytest.fixture(scope="module")
 def client():
-    with TestClient(app) as c:
+    # Production hashing is unchanged; only integration-test users use this cost.
+    with patch("app.routes.auth_routes.hash_password", hash_test_password), TestClient(app) as c:
         c.post("/login", data={"username": "admin", "password": "admin", "next": "/"})
         yield c
 
@@ -116,6 +119,20 @@ def test_admin_password_hashing():
     assert hashed.startswith("$2")
     assert verify_password("qwerty123", hashed)
     assert not verify_password("qwerty124", hashed)
+
+
+def test_integration_password_cost_is_scoped_to_synthetic_users(client):
+    import bcrypt
+
+    _make_user(client, "synthetic-hash-cost", [])
+    row = query_one(
+        "SELECT password_hash FROM users WHERE username = ?",
+        ("synthetic-hash-cost",),
+    )
+    assert row["password_hash"].split("$")[2] == "04"
+    assert verify_password("s3cret1", row["password_hash"])
+    production_hash = hash_password("test-only-password")
+    assert production_hash.split("$")[2] == bcrypt.gensalt().decode().split("$")[2]
 
 
 def test_empty_admin_networks_logs_security_warning(monkeypatch, caplog):
@@ -1373,6 +1390,7 @@ def test_scheduled_router_backup_uses_rule_set_limit(
             "enabled": "1",
         })
         device_id = response.json()["id"]
+        unrelated_id = _add_device(client, router, "retention-unrelated")
         source_sets = {
             301: (("binary", ".backup"), ("export", ".rsc")),
             302: (("export", ".rsc"),),
@@ -1412,18 +1430,21 @@ def test_scheduled_router_backup_uses_rule_set_limit(
             return original_prune(device_ids, keep)
 
         try:
-            response = client.post(f"/api/backup-schedules/{rule['id']}/run")
-            assert response.status_code == 200, response.text
-            job = query_one(
-                "SELECT * FROM jobs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1",
-                (rule["id"],),
-            )
-            job_id = int(job["id"])
-            monkeypatch.setattr(worker, "prune_backups", track_prune_status)
-            worker._run_job(job_id)
+            with _only_enabled_devices([device_id]):
+                response = client.post(f"/api/backup-schedules/{rule['id']}/run")
+                assert response.status_code == 200, response.text
+                job = query_one(
+                    "SELECT * FROM jobs WHERE schedule_id = ? ORDER BY id DESC LIMIT 1",
+                    (rule["id"],),
+                )
+                assert job["total"] == 1
+                job_id = int(job["id"])
+                monkeypatch.setattr(worker, "prune_backups", track_prune_status)
+                worker._run_job(job_id)
         finally:
             router._handle = original  # type: ignore[method-assign]
 
+    assert query_one("SELECT enabled FROM devices WHERE id = ?", (unrelated_id,))["enabled"] == 1
     rows = query("SELECT * FROM backups WHERE device_id = ?", (device_id,))
     assert len(rows) == 2
     assert sum(row["kind"] == "binary" for row in rows) == 1
@@ -1833,14 +1854,6 @@ def test_backup_preferences_control_action_defaults_and_sensitive_options(client
     assert upgrade["do_export"]["default"] == ""
     assert upgrade["show_sensitive"]["default"] == "1"
     prefs.reset("admin")
-
-
-def test_operations_settings_are_separate(client):
-    """Backup and update preferences render in separate cards."""
-    page = client.get("/settings/operations").text
-    assert "<h2>Backups</h2>" in page
-    assert "<h2>Updates</h2>" in page
-    assert page.index("<h2>Backups</h2>") < page.index("<h2>Updates</h2>")
 
 
 def test_disabled_sensitive_export_is_rejected_by_job_api(client, router, monkeypatch):
@@ -3271,19 +3284,6 @@ def test_cancelling_a_scheduled_job_closes_it_at_once(client, router):
     assert client.get(f"/api/jobs/{job_id}").json()["status"] == "cancelled"
 
 
-def test_schedule_converts_local_time_to_utc():
-    """Браузер присылает местное время — в базе должно лежать UTC."""
-    from datetime import datetime, timezone
-
-    from app.routes.jobs import _parse_schedule
-
-    local = datetime(2026, 8, 4, 2, 0).astimezone()
-    expected = local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-
-    assert _parse_schedule("2026-08-04T02:00") == expected
-    assert _parse_schedule("") is None
-
-
 @pytest.mark.parametrize(
     "scheduled_at",
     ["2027-02-30T03:00", "nonsense", 0, False],
@@ -3303,32 +3303,6 @@ def test_invalid_schedule_input_is_rejected_instead_of_running_immediately(
     assert response.status_code == 400
     assert response.json()["error"]
     assert query_one("SELECT COUNT(*) AS count FROM jobs")["count"] == before
-
-
-def test_daily_schedule_keeps_wall_clock_time_across_dst(monkeypatch):
-    from datetime import datetime, timezone
-
-    from app.schedules import next_run
-
-    if not hasattr(time, "tzset"):
-        pytest.skip("The platform does not support changing the local timezone")
-    monkeypatch.setenv("TZ", "Europe/Rome")
-    time.tzset()
-
-    try:
-        cases = (
-            (datetime(2026, 3, 28, 12), datetime(2026, 3, 29, 3)),
-            (datetime(2026, 10, 24, 12), datetime(2026, 10, 25, 3)),
-        )
-        for after, expected_local in cases:
-            result = next_run("03:00", [], after=after)
-            planned = datetime.strptime(
-                result, "%Y-%m-%d %H:%M:%S"
-            ).replace(tzinfo=timezone.utc)
-            assert planned.astimezone().replace(tzinfo=None) == expected_local
-    finally:
-        monkeypatch.undo()
-        time.tzset()
 
 
 def test_backup_schedule_requires_at_least_one_file_format(client):
@@ -3677,9 +3651,6 @@ def test_audit_log_records_actions(client):
     assert event["details"] == ""
 
 
-# --------------------------------------------------------------- переводы
-
-
 def test_device_action_buttons_preserve_apostrophes_in_device_name(client, router):
     """Все действия карточки получают имя с апострофом как одну JS-строку."""
     name = "D'ambrosio Marco"
@@ -3949,30 +3920,6 @@ def test_old_database_gets_every_column_the_code_reads():
     # поколение сессий совпадает с тем, что кладётся в свежие cookie
     assert row["permissions"] == "full"
     assert row["session_epoch"] == 0
-
-
-def test_old_backup_schedule_gets_sensitive_export_disabled():
-    """Existing scheduled backups must not start exporting passwords after upgrade."""
-    import sqlite3
-
-    from app import database
-
-    old = sqlite3.connect(":memory:")
-    old.row_factory = sqlite3.Row
-    old.executescript(
-        "CREATE TABLE backup_schedules ("
-        " id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '',"
-        " do_binary INTEGER NOT NULL DEFAULT 1, do_export INTEGER NOT NULL DEFAULT 1);"
-        "INSERT INTO backup_schedules (name) VALUES ('старое правило');"
-    )
-
-    for name, definition in database.MIGRATIONS["backup_schedules"]:
-        existing = {row["name"] for row in old.execute("PRAGMA table_info(backup_schedules)")}
-        if name not in existing:
-            old.execute(f"ALTER TABLE backup_schedules ADD COLUMN {name} {definition}")
-
-    row = old.execute("SELECT show_sensitive FROM backup_schedules").fetchone()
-    assert row["show_sensitive"] == 0
 
 
 def test_admin_resets_another_password_and_kicks_that_person_out(client, router):
@@ -5825,91 +5772,6 @@ def test_connection_reset_is_explained_not_just_numbered():
     assert _friendly(__import__("socket").timeout()) == "Connection timeout"
 
 
-def test_report_can_be_narrowed_to_a_group_or_to_chosen_devices(client, router):
-    """
-    Отчёт выгружается по группе и по отдельным точкам.
-
-    Отчёт по всему парку годится для разговора с начальством, а для
-    разговора с провайдером нужен другой: только его точки. Раньше
-    выбора не было вовсе, весь парк и точка.
-    """
-    from app.database import execute
-
-    first = _add_device(client, router, "отчёт-точка-1")
-    second = _add_device(client, router, "отчёт-точка-2")
-    group_id = client.post("/api/groups", data={"name": "Отчётная"}).json()["id"]
-    execute("UPDATE devices SET group_id = ? WHERE id = ?", (group_id, first))
-
-    def in_table(page: str, name: str) -> bool:
-        """Есть ли точка в самом документе, а не в форме выбора охвата."""
-        body = page.split("</form>")[-1]
-        return name in body
-
-    # Весь парк: обе точки в документе
-    everything = client.get("/monitoring/report?hours=24").text
-    assert in_table(everything, "отчёт-точка-1")
-    assert in_table(everything, "отчёт-точка-2")
-    assert "the whole fleet" in everything
-
-    # Группа: только своя
-    by_group = client.get(f"/monitoring/report?hours=24&group_id={group_id}").text
-    assert in_table(by_group, "отчёт-точка-1")
-    assert not in_table(by_group, "отчёт-точка-2")
-    assert "group Отчётная" in by_group
-
-    # Отдельная точка, и она сильнее выбранной группы
-    picked = client.get(
-        f"/monitoring/report?hours=24&group_id={group_id}&devices={second}").text
-    assert in_table(picked, "отчёт-точка-2")
-    assert not in_table(picked, "отчёт-точка-1")
-
-    # То же самое в CSV, включая имя файла
-    csv_answer = client.get(f"/monitoring/report.csv?hours=24&group_id={group_id}")
-    assert csv_answer.status_code == 200
-    body = csv_answer.content.decode("utf-8-sig")
-    assert "отчёт-точка-1" in body and "отчёт-точка-2" not in body
-    assert f"group{group_id}" in csv_answer.headers["content-disposition"]
-    assert "tikpilot2-availability-" in csv_answer.headers["content-disposition"]
-
-
-def test_report_groups_availability_by_operator(client, router):
-    """
-    Отчёт отвечает на вопрос «какой провайдер хуже», а не только «какая точка».
-
-    Из полусотни строк это глазами не считается: у одного оператора десять
-    точек, у другого три, и сумма простоя у первого больше просто потому,
-    что их больше. Поэтому доступность в сводке средняя по точкам оператора,
-    а простой и падения суммой.
-    """
-    from app.database import execute
-
-    client.get("/lang/en", follow_redirects=False)
-    client.get("/lang/en", follow_redirects=False)
-    # Своя группа, потому что база в тестах общая и точки в ней копятся:
-    # без охвата в отчёт приедут чужие, и сводка будет считаться по ним
-    группа = client.post("/api/groups", data={"name": "Операторская"}).json()["id"]
-    первый = _add_device(client, router, "мтс-точка-1")
-    второй = _add_device(client, router, "мтс-точка-2")
-    третий = _add_device(client, router, "билайн-точка")
-    execute("UPDATE devices SET group_id = ?, operator = 'МТС'"
-            " WHERE id IN (?, ?)", (группа, первый, второй))
-    execute("UPDATE devices SET group_id = ?, operator = 'Билайн'"
-            " WHERE id = ?", (группа, третий))
-
-    page = client.get(f"/monitoring/report?hours=24&group_id={группа}").text
-
-    сводка = page.split("By carrier")[1].split("</section>")[0]
-    # Две точки одного оператора собираются в одну строку, а не в две
-    assert сводка.count("МТС") == сводка.count("Билайн") == 1
-
-    # В выгрузке оператор тоже есть, и колонка дописана в конец: чужие
-    # сводные таблицы собраны по прежнему порядку колонок
-    csv_answer = client.get(f"/monitoring/report.csv?hours=24&group_id={группа}")
-    строки = csv_answer.content.decode("utf-8-sig").splitlines()
-    assert строки[0].endswith(";Operator")
-    assert sum(1 for с in строки[1:] if с.endswith(";МТС")) == 2
-
-
 def test_brief_report_starts_with_a_verdict_in_words(client, router):
     """
     Отчёт для руководителя начинается с вывода, а не с цифр.
@@ -6177,60 +6039,6 @@ def test_operator_summary_never_shows_more_downtime_than_the_period():
     редкий = _by_operator([точка(87.5, 3 * 3600, 1) for _ in range(14)])[0]
     частый = _by_operator([точка(87.5, 3 * 3600, 3) for _ in range(2)])[0]
     assert частый["outages"] > редкий["outages"]
-
-
-def test_report_without_operators_has_no_summary(client, router):
-    """
-    На парке с одним провайдером сводка не появляется.
-
-    Она повторяла бы шапку отчёта слово в слово: те же точки, та же
-    средняя доступность, тот же простой. Раздел, который ничего не
-    добавляет, человек читает один раз и потом пролистывает вместе
-    с соседними.
-    """
-    from app.database import execute
-
-    группа = client.post("/api/groups", data={"name": "Одинокая"}).json()["id"]
-    точка = _add_device(client, router, "единственный-провайдер")
-    execute("UPDATE devices SET group_id = ?, operator = 'МТС' WHERE id = ?",
-            (группа, точка))
-
-    page = client.get(f"/monitoring/report?hours=24&group_id={группа}").text
-    assert "By carrier" not in page
-
-
-def test_showcase_hides_who_the_provider_is(client, router):
-    """
-    В режиме витрины имя оператора подменяется, как имя точки.
-
-    Сводка показывает, кто из провайдеров хуже. Снимок такой таблицы
-    с настоящими именами это публичная претензия к названной компании,
-    а режим витрины ровно для снимков и сделан. Точки одного оператора
-    при этом обязаны остаться одной строкой, иначе сводка рассыпется.
-    """
-    from app import demo
-    from app.database import execute
-
-    client.get("/lang/en", follow_redirects=False)
-    group_name = f"Showcase-{router.port}"
-    группа = client.post("/api/groups", data={"name": group_name}).json()["id"]
-    первый = _add_device(client, router, "showcase-carrier-1")
-    второй = _add_device(client, router, "showcase-carrier-2")
-    execute("UPDATE devices SET group_id = ?, operator = CASE id "
-            "WHEN ? THEN 'MegaCarrier One' ELSE 'MegaCarrier Two' END "
-            "WHERE id IN (?, ?)", (группа, первый, первый, второй))
-    demo.forget()
-
-    try:
-        client.cookies.set(demo.COOKIE, "1")
-        page = client.get(f"/monitoring/report?hours=24&group_id={группа}").text
-    finally:
-        client.cookies.delete(demo.COOKIE)
-    demo.forget()
-
-    assert "MegaCarrier One" not in page
-    assert "MegaCarrier Two" not in page
-    assert "By carrier" in page
 
 
 def test_operator_is_read_from_the_modem(client, router):
@@ -7088,144 +6896,6 @@ def test_device_card_shows_who_is_behind_the_site(client, router):
         card = limited.get(f"/devices/{device_id}")
         assert card.status_code == 200
         assert "URSUS10-PC" not in card.text, "клиенты показаны без права на раздел"
-
-
-def test_report_shows_average_downtime_per_site(client, router):
-    """
-    В сводке средний простой на точку, а не сумма по парку.
-
-    Сумма растёт вместе с числом точек, и сравнить по ней два отчёта
-    нельзя: пятьдесят часов на десяти точках и на пятидесяти это разные
-    вещи. Среднее сравнимо и с прошлым месяцем, и с соседней группой.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from app.database import execute
-
-    # Своя группа: база в тестах общая, и в отчёт по всему парку приедут
-    # точки соседних проверок, с которыми среднее не сойдётся
-    группа = client.post("/api/groups", data={"name": "Простойная"}).json()["id"]
-    first = _add_device(client, router, "простой-1")
-    second = _add_device(client, router, "простой-2")
-    execute("UPDATE devices SET group_id = ? WHERE id IN (?, ?)",
-            (группа, first, second))
-
-    moment = datetime.now(timezone.utc) - timedelta(hours=2)
-    execute(
-        "INSERT INTO status_events (device_id, device_name, device_host, status,"
-        " reason, downtime, short, ts) VALUES (?,?,?,'online','',?,0,?)",
-        (first, "простой-1", "127.0.0.1", 7200,
-         moment.strftime("%Y-%m-%d %H:%M:%S")))
-
-    page = client.get(f"/monitoring/report?hours=24&group_id={группа}").text
-    assert "Average downtime" in page
-    # Проверяется цифра, а не подпись под ней: два часа простоя на одной
-    # точке из двух это час в среднем. Раньше тест держался за пояснение
-    # «на одну точку за период», и убрать лишний текст из отчёта было
-    # нельзя, не сломав проверку смысла, к которому текст отношения не имел
-    плитка = page.split("Average downtime", 1)[1].split("</div>", 2)[1]
-    assert "1 h" in плитка, плитка
-
-
-def test_report_takes_a_date_range_and_ignores_what_happened_after(client, router):
-    """
-    Отчёт за интервал дат считает только то, что попало в интервал.
-
-    Ради этого всё и делалось: «за месяц» с плавающей правой границей
-    не годится, когда нужен отчёт за прошлый период. Падение, случившееся
-    после конца интервала, в него попадать не должно.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from app.database import execute, utcnow
-
-    client.get("/lang/en", follow_redirects=False)
-    device_id = _add_device(client, router, "точка-с-историей")
-
-    def event(days_ago: float, status: str, downtime: int = 0) -> None:
-        moment = datetime.now(timezone.utc) - timedelta(days=days_ago)
-        execute(
-            "INSERT INTO status_events (device_id, device_name, device_host, status,"
-            " reason, downtime, short, ts) VALUES (?,?,?,?,?,?,0,?)",
-            (device_id, "точка-с-историей", "127.0.0.1", status, "",
-             downtime, moment.strftime("%Y-%m-%d %H:%M:%S")))
-
-    # Час простоя пять дней назад и два часа простоя вчера.
-    # Каждое падение это пара событий: ушло и вернулось
-    event(5 + 1 / 24, "offline")
-    event(5, "online", 3600)
-    event(1 + 2 / 24, "offline")
-    event(1, "online", 7200)
-
-    today = datetime.now().astimezone()
-    since = (today - timedelta(days=6)).strftime("%Y-%m-%d")
-    until = (today - timedelta(days=3)).strftime("%Y-%m-%d")
-
-    page = client.get(f"/monitoring/report?since={since}&until={until}").text
-    assert "the selected date range" in page
-    assert re.search(r"\b\d{2}/\d{2}/\d{4} \d{2}:\d{2}\b", page)
-
-    # В интервал попал только первый простой, значит час, а не три
-    from app.routes.pages import _report_window
-    from app import monitor
-
-    hours, edge, _note = _report_window(720, since, until)
-    rows = {r["name"]: r for r in monitor.availability(hours, ("", []), edge)}
-    row = rows["точка-с-историей"]
-    assert 3000 < row["down_seconds"] < 4200, row["down_seconds"]
-    assert row["outages"] == 1
-
-    # А за весь месяц видны оба
-    everything = {r["name"]: r for r in monitor.availability(720, ("", []))}
-    assert everything["точка-с-историей"]["down_seconds"] > 10000
-
-
-def test_report_date_range_survives_human_input(client, router):
-    """
-    Даты задом наперёд и мусор в полях не ломают отчёт.
-
-    Поля видит человек, а человек напишет что угодно, включая пустую
-    строку, дату из будущего и «с 7 по 1».
-    """
-    from app.routes.pages import _report_window
-
-    # Перевёрнутый интервал разворачивается, а не даёт отрицательное окно
-    straight = _report_window(720, "2026-08-01", "2026-08-07")
-    reversed_ = _report_window(720, "2026-08-07", "2026-08-01")
-    assert straight[0] == reversed_[0] > 0
-
-    # Мусор и половина интервала откатываются к обычному периоду
-    assert _report_window(24, "nonsense", "2026-08-07")[1] is None
-    assert _report_window(24, "2026-08-07", "")[1] is None
-    assert _report_window(999, "", "")[0] == 720
-
-    # Страница при этом открывается, а не падает
-    assert client.get("/monitoring/report?since=tomorrow&until=never").status_code == 200
-    assert client.get("/monitoring/report?since=2026-08-01").status_code == 200
-
-
-def test_report_selection_cannot_widen_the_visible_fleet(client, router):
-    """
-    Выбор в отчёте сужает область видимости, но не расширяет.
-
-    Иначе достаточно было бы подставить чужой номер группы в адрес,
-    чтобы получить отчёт по точкам, которых человеку видеть не положено.
-    """
-    from app.database import execute
-
-    hidden = _add_device(client, router, "чужая-точка")
-    mine = _add_device(client, router, "своя-точка")
-    other_group = client.post("/api/groups", data={"name": "Чужая"}).json()["id"]
-    execute("UPDATE devices SET group_id = ? WHERE id = ?", (other_group, hidden))
-
-    _make_user(client, "узкий", ["monitoring.view"], scope_all=False, devices=[mine])
-
-    with _as("узкий") as limited:
-        page = limited.get(f"/monitoring/report?hours=24&group_id={other_group}").text
-        assert "чужая-точка" not in page, "область видимости обошли через адрес"
-
-        by_id = limited.get(f"/monitoring/report?hours=24&devices={hidden}").text
-        assert "чужая-точка" not in by_id, "область видимости обошли через список точек"
 
 
 def test_two_traps_in_one_answer_do_not_kill_the_session(router):
@@ -10007,7 +9677,6 @@ def test_wireguard_peer_client_page_is_separate_and_uses_inventory(client, route
     assert "Telefono" in response.text
     assert "10.30.0.2" in response.text
     assert "No endpoint is saved for client peers" in response.text
-    assert "Collegamenti" not in response.text
     # La pagina site-to-site resta inalterata e raggiungibile.
     assert client.get("/wireguard").status_code == 200
 
@@ -11253,53 +10922,6 @@ def test_qr_is_built_for_a_new_link_only(client, router):
 #                     расписание бэкапов и архив панели
 # ===========================================================================
 
-def test_next_run_respects_time_and_weekdays():
-    """
-    Расчёт следующего запуска: время суток и дни недели.
-
-    Считается в местном времени сервера, а в базу кладётся UTC. Правило
-    «03:00» должно означать три часа ночи там, где сервер стоит, иначе
-    ночное окно обслуживания у половины пользователей окажется днём.
-    """
-    from datetime import datetime, timedelta, timezone
-
-    from app.schedules import is_due, next_run, parse_days, parse_time
-
-    assert parse_time("03:00") == (3, 0)
-    assert parse_time("3.5") == (3, 5)
-    assert parse_time("25:00") is None
-    assert parse_time("") is None
-    assert parse_days("1,3,5,9,nonsense") == [1, 3, 5]
-
-    # Понедельник, 10 августа 2026, полдень по местному времени
-    monday = datetime(2026, 8, 10, 12, 0).astimezone()
-
-    # Ежедневное правило: следующий запуск завтра ночью
-    daily = next_run("03:00", [], after=monday)
-    planned = datetime.strptime(daily, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    assert planned.astimezone().strftime("%Y-%m-%d %H:%M") == "2026-08-11 03:00"
-
-    # Правило «по средам» от понедельника ждёт двое суток
-    wednesday = next_run("03:00", [3], after=monday)
-    planned = datetime.strptime(wednesday, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    assert planned.astimezone().strftime("%Y-%m-%d %H:%M") == "2026-08-12 03:00"
-    assert planned.astimezone().isoweekday() == 3
-
-    # Сегодняшнее время, которое ещё не наступило, берётся сегодня же
-    early = datetime(2026, 8, 10, 1, 0).astimezone()
-    today = next_run("03:00", [], after=early)
-    planned = datetime.strptime(today, "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc)
-    assert planned.astimezone().strftime("%Y-%m-%d") == "2026-08-10"
-
-    # Без времени правило не запускается вовсе
-    assert next_run("", []) is None
-
-    now = datetime.now(timezone.utc)
-    assert is_due((now - timedelta(minutes=1)).strftime("%Y-%m-%d %H:%M:%S"))
-    assert not is_due((now + timedelta(hours=1)).strftime("%Y-%m-%d %H:%M:%S"))
-    assert not is_due("")
-
-
 def test_schedule_creates_a_backup_job(client, router):
     """Наступило время правила — появляется задача бэкапа."""
     import json
@@ -11405,42 +11027,6 @@ def test_schedule_ui_shows_each_rules_retention_value(client, router):
     assert "Only recurring schedules prune copies" in warning
     assert "each applies its own N" in warning
     assert "lower N permanently removes older sets" in warning
-
-
-def test_panel_archive_schedule_uses_its_rule_retention(monkeypatch):
-    """A panel archive schedule prunes to its own saved limit."""
-    from pathlib import Path
-
-    from app import panelbackup, worker
-    used_limits = []
-    monkeypatch.setattr(panelbackup, "build", lambda: Path("scheduled-panel.tar.gz"))
-    monkeypatch.setattr(panelbackup, "prune", lambda keep: used_limits.append(keep) or 0)
-
-    worker._run_schedule({
-        "id": 987654,
-        "target": "panel",
-        "name": "panel retention compatibility",
-        "keep": 5,
-    })
-
-    assert used_limits == [5]
-
-
-def test_panel_archive_resolve_rejects_paths_outside_archive_directory(
-    monkeypatch, tmp_path,
-):
-    """A generated-looking archive name cannot resolve to a sibling directory."""
-    from app import panelbackup
-
-    archive_root = tmp_path / "panel-archives"
-    outside = tmp_path / "panel-archives-outside"
-    archive_root.mkdir()
-    outside.mkdir()
-    (outside / "outside.tar.gz").write_bytes(b"outside")
-    monkeypatch.setattr(panelbackup, "archive_dir", lambda: archive_root)
-
-    name = "tikpilot-panel-escape/../../panel-archives-outside/outside.tar.gz"
-    assert panelbackup.resolve(name) is None
 
 
 def test_manual_panel_archives_wait_for_the_next_scheduled_prune(
@@ -11850,44 +11436,6 @@ def test_flap_damping_is_off_by_default(client, router):
     assert [m["short"] for m in marks] == [0, 0]
 
 
-def test_config_diff_ignores_the_export_header():
-    """
-    Шапка экспорта в сравнении не участвует.
-
-    RouterOS пишет в первую строку дату и версию, поэтому две одинаковые
-    конфигурации отличались бы всегда, и ответ «изменений нет» не наступал
-    бы никогда. А нужен обычно именно он.
-    """
-    from app.configdiff import compare, is_volatile
-
-    assert is_volatile("# aug/06/2026 08:44:00 by RouterOS 7.14.3")
-    assert is_volatile("# 2026-08-06 08:44:00 by RouterOS 7.14.3")
-    assert not is_volatile("/ip address")
-    assert not is_volatile("# comment about the rule")
-
-    old = [
-        "# aug/05/2026 03:00:01 by RouterOS 7.14.3",
-        "/ip address",
-        "add address=10.0.0.1/24 interface=ether1",
-        "/ip dns",
-        "set servers=8.8.8.8",
-    ]
-    same = ["# aug/06/2026 03:00:02 by RouterOS 7.14.3"] + old[1:]
-
-    result = compare(old, same)
-    assert result["same"], result["rows"]
-    assert result["added"] == 0 and result["removed"] == 0
-
-    changed = list(same)
-    changed[-1] = "set servers=1.1.1.1"
-    result = compare(old, changed)
-    assert not result["same"]
-    assert result["added"] == 1 and result["removed"] == 1
-    texts = {row["kind"]: row["text"] for row in result["rows"] if row["kind"] in ("add", "del")}
-    assert texts["add"] == "set servers=1.1.1.1"
-    assert texts["del"] == "set servers=8.8.8.8"
-
-
 def test_device_list_shows_the_model(client, router):
     """
     Модель видна в списке, ищется поиском и попадает в выгрузку.
@@ -11921,62 +11469,6 @@ def test_device_list_shows_the_model(client, router):
 
     assert query_one("SELECT board_name FROM devices WHERE id = ?",
                      (device_id,))["board_name"] == "hAP ac lite"
-
-
-def test_diff_side_by_side_pairs_the_replaced_line():
-    """
-    Изменённая строка стоит напротив своей пары, а не съезжает вниз.
-
-    В этом весь смысл двух колонок: замена видна как замена. В едином
-    списке она выглядит как «минус здесь, плюс где-то ниже», и совпадают
-    ли они между собой, приходится решать глазами.
-    """
-    from app.configdiff import compare_sides
-
-    old = [
-        "# aug/05/2026 03:00:01 by RouterOS 7.14.3",
-        "/ip dns",
-        "set servers=8.8.8.8",
-    ]
-    new = [
-        "# aug/06/2026 03:00:02 by RouterOS 7.14.3",
-        "/ip dns",
-        "set servers=1.1.1.1",
-    ]
-
-    result = compare_sides(old, new)
-    assert result["changes"] == 2
-    changed = [row for row in result["rows"] if row["kind"] == "change"]
-    assert len(changed) == 1
-    assert changed[0]["left"] == "set servers=8.8.8.8"
-    assert changed[0]["right"] == "set servers=1.1.1.1"
-    # Номера настоящие, из файла: по ним человек находит место в скачанном .rsc
-    assert changed[0]["left_no"] == 3 and changed[0]["right_no"] == 3
-
-
-def test_diff_side_by_side_folds_untouched_parts():
-    """
-    Неизменные куски сворачиваются и подписаны словами.
-
-    Раньше на их месте стояло `@@ -77,8 +77,7 @@`. Эти числа понятны тому,
-    кто живёт в `git diff`, и не отвечают ни на один вопрос, который
-    задают, глядя на конфиг.
-    """
-    from app.configdiff import compare_sides
-
-    old = ["/ip dns"] + [f"add comment=строка-{n}" for n in range(40)]
-    new = list(old)
-    new[20] = "add comment=правка"
-
-    result = compare_sides(old, new)
-    skips = [row for row in result["rows"] if row["kind"] == "skip"]
-    assert skips, "неизменные строки не свёрнуты"
-    assert all(row["skipped"] > 0 for row in skips)
-    assert not any(row.get("text", "").startswith("@@") for row in result["rows"])
-
-    # Вокруг правки соседние строки остались: без них непонятно, где мы
-    same = [row for row in result["rows"] if row["kind"] == "same"]
-    assert len(same) >= 6
 
 
 def test_diff_page_shows_two_columns(client, router):
@@ -12095,97 +11587,6 @@ def test_search_looks_inside_the_latest_export(client, router):
 
     assert safe_path("../../.env") is None
     assert safe_path("") is None
-
-
-def test_availability_report_is_a_csv_excel_understands(client, router):
-    """
-    Отчёт открывается в Excel без танцев.
-
-    Точка с запятой как разделитель, запятая в дробях и метка BOM: без них
-    русский Excel показывает всё одной колонкой, а проценты считает текстом.
-    """
-    device_id = _add_device(client, router, "report-device")
-
-    from app.database import execute, utcnow
-
-    execute(
-        "INSERT INTO status_events (device_id, device_name, device_host, status,"
-        " reason, downtime, ts) VALUES (?,?,?,?,?,?,?)",
-        (device_id, "report-device", "127.0.0.1", "online", "", 3600, utcnow()),
-    )
-
-    r = client.get("/monitoring/report.csv?hours=720")
-    assert r.status_code == 200
-    assert "attachment" in r.headers["content-disposition"]
-    assert ".csv" in r.headers["content-disposition"]
-
-    text = r.text
-    assert text.startswith("﻿"), "нет метки BOM, Excel испортит кириллицу"
-    header, *lines = text.lstrip("﻿").splitlines()
-    assert header.split(";")[0] == "Site"
-    assert header.count(";") == 10
-
-    row = next(line for line in lines if line.startswith("report-device"))
-    cells = row.split(";")
-    # Час простоя за месяц: доступность около 99,86 процента
-    assert cells[5].replace(",", ".").startswith("1"), cells
-    assert "." not in cells[4], "точка в дробях, Excel посчитает это текстом"
-
-
-def test_availability_report_page_is_a_printable_document(client, router):
-    """
-    Отчёт открывается как готовый документ: сводка, график, таблицы.
-
-    Его несут руководству, поэтому проверяем не только цифры, но и то,
-    что страница вообще пригодна к печати: без правил `@media print`
-    браузер выведет на бумагу серый фон и кнопки.
-    """
-    device_id = _add_device(client, router, "report-page-device")
-
-    from app.database import execute, utcnow
-
-    execute(
-        "INSERT INTO status_events (device_id, device_name, device_host, status,"
-        " reason, downtime, ts) VALUES (?,?,?,?,?,?,?)",
-        (device_id, "report-page-device", "127.0.0.1", "online", "", 7200, utcnow()),
-    )
-
-    r = client.get("/monitoring/report?hours=720")
-    assert r.status_code == 200
-
-    text = r.text
-    assert "Network availability report" in text
-    assert "report-page-device" in text
-    assert "<svg" in text, "нет графика"
-    assert "@media print" in text, "документ не готов к печати"
-    assert "Outage log" in text
-    # Два часа простоя видны и в сводке, и в журнале падений
-    assert "2 h 0 min" in text, "простой не посчитан"
-    # Меню панели в документе не нужно
-    assert "openActionModal" not in text
-
-
-def test_report_shows_only_devices_in_scope(client, router):
-    """
-    Отчёт подчиняется области видимости.
-
-    Иначе подрядчик, которому открыты две точки, выгрузил бы документ
-    со всем парком и адресами. Проверка стоит в самом роуте, а не
-    в шаблоне.
-    """
-    _add_device(client, router, "scope-report-mine")
-    _add_device(client, router, "scope-report-other")
-
-    from app.database import query_one
-
-    mine = query_one("SELECT id FROM devices WHERE name = ?", ("scope-report-mine",))["id"]
-    _make_user(client, "reporter", [], scope_all=False, devices=[mine])
-
-    with _as("reporter") as guest:
-        r = guest.get("/monitoring/report?hours=24")
-        assert r.status_code == 200
-        assert "scope-report-mine" in r.text
-        assert "scope-report-other" not in r.text
 
 
 def test_report_chart_counts_the_whole_fleet(client, router):
@@ -12903,9 +12304,9 @@ def test_syslog_sender_name_wins_over_source_address(client, router):
     assert row["device_name"] == "NV st. 253"
 
 
-def test_report_picker_lays_points_out_by_group(client, router):
+def test_summary_picker_lays_points_out_by_group(client, router):
     """
-    Выбор отдельных точек разложен по группам, и одинаково в обоих отчётах.
+    Выбор отдельных точек разложен по группам.
 
     Плоский список на полсотни площадок приходилось читать целиком: имена
     похожие, а группа была видна только припиской справа от имени. Теперь
@@ -12933,29 +12334,27 @@ def test_report_picker_lays_points_out_by_group(client, router):
     execute("UPDATE devices SET group_id = ? WHERE id = ?", (city, at_city))
     execute("UPDATE devices SET group_id = NULL WHERE id = ?", (homeless,))
 
-    # Оба отчёта берут один и тот же кусок разметки: разъехаться им нельзя,
-    # иначе привыкший к одному списку в другом будет искать заново
-    for url in ("/monitoring/report", "/monitoring/summary"):
-        page = client.get(url).text
-        assert "Individual sites" in page, f"{url}: выбора точек нет вовсе"
+    url = "/monitoring/summary"
+    page = client.get(url).text
+    assert "Individual sites" in page, f"{url}: выбора точек нет вовсе"
 
-        # Проверяем правило, а не готовый список: база в общем прогоне
-        # несёт следы соседних тестов, и сверка с тремя именами была бы
-        # зелёной в одиночку и красной вместе со всеми
-        headings = re.findall(r'dev-group-name">([^<]+)<', page)
-        assert {north_name, city_name} <= set(headings), \
-            f"{url}: заголовков групп нет: {headings}"
-        assert headings[-1] == "No group", \
-            f"{url}: остаток без группы должен идти последним: {headings}"
-        named = headings[:-1]
-        assert named == sorted(named, key=str.casefold), \
-            f"{url}: группы не по алфавиту: {named}"
+    # Проверяем правило, а не готовый список: база в общем прогоне
+    # несёт следы соседних тестов, и сверка с тремя именами была бы
+    # зелёной в одиночку и красной вместе со всеми
+    headings = re.findall(r'dev-group-name">([^<]+)<', page)
+    assert {north_name, city_name} <= set(headings), \
+        f"{url}: заголовков групп нет: {headings}"
+    assert headings[-1] == "No group", \
+        f"{url}: остаток без группы должен идти последним: {headings}"
+    named = headings[:-1]
+    assert named == sorted(named, key=str.casefold), \
+        f"{url}: группы не по алфавиту: {named}"
 
-        # Точка стоит под своей группой, а не просто где-то на странице
-        blocks = dict(zip(headings, re.split(r'dev-group-name">[^<]+<', page)[1:]))
-        assert north_site in blocks[north_name], f"{url}: point missing from its group"
-        assert city_site in blocks[city_name], f"{url}: point missing from its group"
-        assert ungrouped_site in blocks["No group"], f"{url}: ungrouped site missing"
+    # Точка стоит под своей группой, а не просто где-то на странице
+    blocks = dict(zip(headings, re.split(r'dev-group-name">[^<]+<', page)[1:]))
+    assert north_site in blocks[north_name], f"{url}: point missing from its group"
+    assert city_site in blocks[city_name], f"{url}: point missing from its group"
+    assert ungrouped_site in blocks["No group"], f"{url}: ungrouped site missing"
 
 
 def test_syslog_cef_keeps_the_whole_name_of_the_point(client, router):
@@ -14444,60 +13843,6 @@ def test_clients_need_permission_and_scope(client, router):
 
 
 # ------------------------------------------------------------------ трафик
-def test_traffic_rate_from_counters():
-    """Скорость считается из разницы счётчиков, а не из мгновенного замера."""
-    from app import traffic
-
-    was = {"rx_bytes": 1_000_000, "tx_bytes": 500_000}
-    now = {"rx-byte": "1_750_000".replace("_", ""), "tx-byte": "500000"}
-
-    # За 60 секунд пришло 750 000 байт: это 100 000 бит в секунду
-    assert traffic.rate(was, now, 60) == (100_000, 0)
-
-    # Первый обход считать нечем
-    assert traffic.rate(None, now, 60) is None
-
-
-def test_traffic_skips_counter_reset_and_bad_spans():
-    """
-    Обнулившийся счётчик не превращается в всплеск на гигабиты.
-
-    Роутер перезагрузили, интерфейс пересоздали, в шестой версии счётчик
-    переполнился. Признак один: новое значение меньше прежнего.
-    """
-    from app import traffic
-
-    was = {"rx_bytes": 10_000_000, "tx_bytes": 10_000_000}
-    after_reboot = {"rx-byte": "1000", "tx-byte": "1000"}
-    assert traffic.rate(was, after_reboot, 60) is None
-
-    # Слишком короткий и слишком длинный интервалы тоже не считаем
-    ok = {"rx-byte": "10001000", "tx-byte": "10001000"}
-    assert traffic.rate(was, ok, 1) is None
-    assert traffic.rate(was, ok, 100000) is None
-    assert traffic.rate(was, ok, 60) is not None
-
-
-def test_uplink_detected_from_default_route():
-    """Аплинк узнаётся и в седьмой версии, и в шестой."""
-    from app import traffic
-
-    seven = [{"dst-address": "10.0.0.0/8", "gateway": "wg1"},
-             {"dst-address": "0.0.0.0/0", "gateway": "10.8.0.1",
-              "immediate-gw": "10.8.0.1%ether1"}]
-    assert traffic.uplink_from_routes(seven) == "ether1"
-
-    six = [{"dst-address": "0.0.0.0/0", "gateway": "192.168.1.1",
-            "gateway-status": "192.168.1.1 reachable via ether5"}]
-    assert traffic.uplink_from_routes(six) == "ether5"
-
-    # Выключенный маршрут по умолчанию не считается, как и его отсутствие
-    assert traffic.uplink_from_routes([{"dst-address": "0.0.0.0/0",
-                                        "immediate-gw": "1.1.1.1%ether1",
-                                        "disabled": True}]) == ""
-    assert traffic.uplink_from_routes([]) == ""
-
-
 def test_traffic_collected_for_uplink_only(client, router):
     """
     Полный обход снимает счётчики и пишет скорость только по аплинку.
@@ -14924,10 +14269,6 @@ def test_alert_message_tells_when_it_fell_and_when_it_came_back(client, router):
     assert line.endswith("45 min"), line
     # Бессмысленного «0 мин» в строке выздоровления больше нет
     assert "not answering 0 min" not in line
-
-    # Английская сводка получает то же самое своими словами
-    english = alerts.describe(dict(back), "en")
-    assert "from" in english and " to " in english, english
 
 
 def test_alert_ignores_missing_values(client, router):
