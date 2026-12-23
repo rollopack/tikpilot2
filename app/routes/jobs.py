@@ -27,6 +27,43 @@ def _require_panel_archive_access(job: Any, user: dict[str, Any]) -> None:
         raise Forbidden("You do not have permission to view panel archive jobs")
 
 
+def _can_retry_job(job: Any, user: dict[str, Any]) -> bool:
+    """Avoid reusing another operator's potentially sensitive job parameters."""
+    if permissions.has(user, permissions.FULL):
+        return True
+    if (
+        job["schedule_id"] is not None or job["username"] == "scheduler"
+        or job["username"] != user["username"]
+    ):
+        return False
+    try:
+        stored = json.loads(job["params_json"] or "{}")
+    except (ValueError, TypeError):
+        return False
+    return (
+        isinstance(stored, dict)
+        and stored.get("_retry_requires_full") is not True
+        and not _sensitive_retry_params(job["action"], stored)
+        and ("_retry_user_id" not in stored or stored["_retry_user_id"] == user["id"])
+    )
+
+
+def _sensitive_retry_params(action_name: str, params: dict[str, Any]) -> bool:
+    """Saved passwords and free-form commands must not be replayed by name alone."""
+    try:
+        action = get_action(action_name)
+    except ValueError:
+        return True
+    sensitive_names = {
+        param.name for param in action.params if param.type in ("password", "textarea")
+    }
+    return any(
+        bool(str(value or "").strip())
+        for key, value in params.items()
+        if not key.startswith("_") and (key in sensitive_names or "password" in key.lower())
+    )
+
+
 # ------------------------------------------------------------------- launch
 @router.post("/api/jobs")
 async def start_job(request: Request, user=Depends(current_user)):
@@ -64,38 +101,9 @@ async def start_job(request: Request, user=Depends(current_user)):
         raise Forbidden("Some selected devices are unavailable")
 
     params = payload.get("params") or {}
-    if _param_enabled(params.get("show_sensitive")):
-        allowed = {
-            "backup": settings.backup_allow_sensitive,
-            "upgrade_ros": settings.update_allow_sensitive,
-        }.get(action_name, True)
-        if not allowed:
-            return JSONResponse(
-                {"error": i18n.translate_text(
-                    "Sensitive exports are disabled in panel settings",
-                    resolve_lang(request, user),
-                )},
-                status_code=400,
-            )
-
-    # Validate required parameters before queueing the job.
-    for p in action.params:
-        if p.required and not str(params.get(p.name, "")).strip():
-            return JSONResponse({"error": f"Required field: {p.label}"}, status_code=400)
-
-    if (
-        action_name == "upgrade_ros"
-        and _param_enabled(params.get("make_backup", True))
-        and not any(
-            _param_enabled(params.get(name, True))
-            for name in ("do_binary", "do_export")
-        )
-    ):
-        return JSONResponse(
-            {"error": i18n.translate_text("No backup type was selected",
-                                          resolve_lang(request, user))},
-            status_code=400,
-        )
+    validation_error = _validate_action_params(action_name, action, params, request, user)
+    if validation_error is not None:
+        return validation_error
 
     # Scheduling is a separate permission. Enforce it here, not only by hiding
     # the form field: browser requests can be forged easily.
@@ -129,6 +137,53 @@ def _param_enabled(value: Any) -> bool:
     if isinstance(value, bool):
         return value
     return str(value or "").strip().lower() in ("1", "true", "yes", "on", "да")
+
+
+def _validate_action_params(
+    action_name: str, action: Any, params: dict[str, Any],
+    request: Request, user: dict[str, Any],
+) -> JSONResponse | None:
+    """Apply current action and sensitive-export settings to a job request."""
+    if _param_enabled(params.get("show_sensitive")):
+        allowed = {
+            "backup": settings.backup_allow_sensitive,
+            "upgrade_ros": settings.update_allow_sensitive,
+        }.get(action_name, True)
+        if not allowed:
+            return JSONResponse(
+                {"error": i18n.translate_text(
+                    "Sensitive exports are disabled in panel settings",
+                    resolve_lang(request, user),
+                )},
+                status_code=400,
+            )
+    for param in action.params:
+        if param.required and not str(params.get(param.name, "")).strip():
+            return JSONResponse({"error": f"Required field: {param.label}"}, status_code=400)
+    if action_name == "upgrade_ros" and "failure_limit" in params:
+        value = str(params["failure_limit"]).strip()
+        if value and (
+            not value.isascii() or not value.isdecimal() or len(value) > 16
+            or int(value) > 1000000
+        ):
+            return JSONResponse(
+                {"error": i18n.translate_text(
+                    "Enter a failure limit from 0 to 1000000", resolve_lang(request, user),
+                )},
+                status_code=400,
+            )
+    if (
+        action_name == "upgrade_ros"
+        and _param_enabled(params.get("make_backup", True))
+        and not any(_param_enabled(params.get(name, True)) for name in ("do_binary", "do_export"))
+    ):
+        return JSONResponse(
+            {"error": i18n.translate_text(
+                "No backup type was selected", resolve_lang(request, user),
+            )},
+            status_code=400,
+        )
+    return None
 
 
 def _parse_schedule(value: Any) -> str | None:
@@ -209,6 +264,81 @@ async def cancel(request: Request, job_id: int, user=Depends(require("jobs.cance
     return {"ok": True, "status": row["status"] if row else "", "job_id": job_id}
 
 
+@router.post("/api/jobs/{job_id}/retry-failed")
+async def retry_failed(request: Request, job_id: int, user=Depends(current_user)):
+    """Queue the visible failed devices after rechecking current permissions."""
+    def invalid(message: str, status: int = 400) -> JSONResponse:
+        return JSONResponse(
+            {"error": i18n.translate_text(message, resolve_lang(request, user))},
+            status_code=status,
+        )
+
+    job = query_one("SELECT * FROM jobs WHERE id=?", (job_id,))
+    if job is None:
+        return invalid("Job not found", 404)
+    _require_panel_archive_access(job, user)
+    if job["action"] == "panel_archive":
+        return invalid("This job cannot be retried")
+    if not _can_retry_job(job, user) or not permissions.can_run(user, job["action"]):
+        raise Forbidden("You do not have permission to run this action")
+    if job["status"] not in ("done", "cancelled"):
+        return invalid("Wait for the job to finish", 409)
+    try:
+        action = get_action(job["action"])
+        stored = json.loads(job["params_json"] or "{}")
+        if not isinstance(stored, dict):
+            raise ValueError("Invalid job parameters")
+    except (ValueError, TypeError):
+        return invalid("This job cannot be retried")
+    params = {key: value for key, value in stored.items() if not key.startswith("_")}
+    validation_error = _validate_action_params(job["action"], action, params, request, user)
+    if validation_error is not None:
+        return validation_error
+
+    device_ids = [
+        int(item["device_id"]) for item in _job_items(job_id, user)
+        if item["status"] == "error" and item["device_id"] is not None
+    ]
+    if not device_ids:
+        return invalid("No failed devices are available")
+    if not permissions.can_touch(user, device_ids):
+        raise Forbidden("Some selected devices are unavailable")
+    marks = ",".join("?" for _ in device_ids)
+    available = query(
+        f"SELECT id FROM devices WHERE enabled=1 AND id IN ({marks})", device_ids
+    )
+    if len(available) != len(set(device_ids)):
+        return invalid("Some failed devices are unavailable or disabled")
+
+    for param in action.params:
+        if param.type != "device" or not params.get(param.name):
+            continue
+        try:
+            target_id = int(str(params[param.name]))
+        except (TypeError, ValueError):
+            return invalid("The target device is unavailable")
+        if not permissions.can_touch(user, [target_id]):
+            raise Forbidden("Some selected devices are unavailable")
+        if not query_one("SELECT id FROM devices WHERE id=? AND enabled=1", (target_id,)):
+            return invalid("The target device is unavailable")
+        if target_id in device_ids:
+            return invalid("A site cannot run a speed test against itself")
+
+    params["_retry_user_id"] = int(user["id"])
+    params["_retry_requires_full"] = (
+        job["schedule_id"] is not None or job["username"] == "scheduler"
+        or job["username"] != user["username"]
+        or stored.get("_retry_requires_full") is True
+        or _sensitive_retry_params(job["action"], stored)
+    )
+    try:
+        new_job = worker.create_job(job["action"], device_ids, params, user["username"])
+    except ValueError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    log_audit(user["username"], "Retried failed devices", str(job_id), ip=client_ip(request))
+    return {"ok": True, "job_id": new_job}
+
+
 # ------------------------------------------------------------------- pages
 @router.get("/jobs")
 async def jobs_page(request: Request, user=Depends(current_user)):
@@ -229,8 +359,30 @@ async def job_detail(request: Request, job_id: int, user=Depends(current_user)):
     items = _job_items(job_id, user)
     raw = json.loads(job["params_json"] or "{}")
     raw.pop("_job_id", None)
+    raw.pop("_retry_user_id", None)
+    raw.pop("_retry_requires_full", None)
+    try:
+        action = get_action(job["action"])
+    except ValueError:
+        action = None
+    can_retry_action = (
+        action is not None and _can_retry_job(job, user)
+        and permissions.can_run(user, job["action"])
+    )
+    can_retry = (
+        can_retry_action and job["status"] in ("done", "cancelled")
+        and any(item["status"] == "error" and item["device_id"] is not None for item in items)
+    )
+    stopped_on_limit = any(
+        item["status"] == "skipped" and item["result"] == worker.FAILURE_LIMIT_STOPPED
+        for item in items
+    )
     return render("job_detail.html", request, user, active="jobs", job=job, items=items,
-                  params=_named_params(job["action"], raw))
+                  params=_named_params(job["action"], raw), can_retry=can_retry,
+                  can_retry_action=can_retry_action,
+                  retry_dangerous=bool(action and action.dangerous),
+                  stopped_on_limit=stopped_on_limit,
+                  server_time=datetime.now(timezone.utc).isoformat())
 
 
 def _named_params(action_name: str, raw: dict) -> list[dict]:

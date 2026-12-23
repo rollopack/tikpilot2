@@ -3,8 +3,8 @@
 The queue is intentionally simple and does not need Redis or Celery:
 
   * jobs and their items are stored in SQLite (jobs and job_items tables);
-  * one dispatcher thread checks for pending jobs every second;
-  * job items are distributed across a ThreadPoolExecutor (MAX_WORKERS);
+  * one dispatcher thread starts due jobs in queue order;
+  * all job items share a bounded ThreadPoolExecutor (MAX_WORKERS);
   * progress is stored in the database and polled by the interface through HTMX.
 
 Jobs survive page reloads, are visible to all administrators, and do not depend
@@ -17,13 +17,16 @@ import json
 import logging
 import threading
 import time  # noqa: F401 - used for pauses between batches
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
+from dataclasses import dataclass
+from typing import Any, Iterator
 
 from . import monitor, schedules, sessions
 from .actions import get_action
 from .backup_retention import prune_backups
 from .config import settings
+from .job_admission import JobAdmission
 from .database import (
     cleanup_old_jobs,
     execute,
@@ -42,15 +45,40 @@ from .mikrotik import DeviceError, MikroTik
 
 log = logging.getLogger("tikpilot.worker")
 
+FAILURE_LIMIT_STOPPED = "Stopped after reaching the failure limit"
+
 
 class _PanelArchiveCancelled(Exception):
     """Internal signal used to stop an archive build between stages."""
+
+
+class _ItemCancelled(Exception):
+    """An item was cancelled before its device operation started."""
+
+
+class _ItemInterrupted(Exception):
+    """An item was interrupted before its device operation started."""
+
+
+class _ItemFailureLimit(Exception):
+    """An item waited while the job reached its configured failure limit."""
 
 
 # Wake the dispatcher as soon as a new job is queued.
 _wakeup = threading.Event()
 _stop = threading.Event()
 _threads: list[threading.Thread] = []
+_item_pool: ThreadPoolExecutor | None = None
+_admission: JobAdmission | None = None
+
+
+@dataclass
+class _ActiveJob:
+    steps: Iterator[float]
+    devices: set[int]
+    serial: bool
+    future: Future | None = None
+    resume_at: float = 0
 
 
 # --------------------------------------------------------------- worker API
@@ -61,9 +89,15 @@ def notify() -> None:
 
 def start() -> None:
     """Start background threads during FastAPI startup."""
+    global _item_pool, _admission
+
+    _threads[:] = [thread for thread in _threads if thread.is_alive()]
     if _threads:
         return
     _stop.clear()
+    limit = max(1, settings.max_workers)
+    _admission = JobAdmission(limit)
+    _item_pool = ThreadPoolExecutor(max_workers=limit, thread_name_prefix="tikpilot")
     dispatcher = threading.Thread(target=_dispatch_loop, name="job-dispatcher", daemon=True)
     dispatcher.start()
     _threads.append(dispatcher)
@@ -87,8 +121,12 @@ def stop() -> None:
     _stop.set()
     _wakeup.set()
     for thread in _threads:
-        thread.join(timeout=3)
-    _threads.clear()
+        # Device operations cannot be interrupted safely in the middle. Wait
+        # for the dispatcher to drain them before sessions or the DB are reused.
+        thread.join(timeout=None if thread.name == "job-dispatcher" else 3)
+    _threads[:] = [thread for thread in _threads if thread.is_alive()]
+    if _threads:
+        log.warning("Background workers are still stopping; restart is deferred")
 
 
 # ------------------------------------------------------------ job creation
@@ -229,28 +267,145 @@ def cancel_job(job_id: int) -> None:
             _update_scheduled_backup_result(
                 job_id, int(job["schedule_id"]), "cancelled"
             )
+    notify()
 
 
 # ------------------------------------------------------------------- loops
 def _dispatch_loop() -> None:
-    """Find queued jobs and run them one at a time."""
-    while not _stop.is_set():
+    """Start due jobs in order without creating a device pool per job."""
+    global _item_pool, _admission
+
+    item_pool = _item_pool
+    try:
+        with ThreadPoolExecutor(
+            max_workers=max(1, settings.max_workers),
+            thread_name_prefix="job",
+        ) as job_pool:
+            active: dict[int, _ActiveJob] = {}
+            while not _stop.is_set():
+                try:
+                    for job_id, entry in list(active.items()):
+                        if entry.future is not None and entry.future.done():
+                            try:
+                                entry.resume_at = time.monotonic() + entry.future.result()
+                                entry.future = None
+                            except StopIteration:
+                                del active[job_id]
+                            except Exception:  # noqa: BLE001 - keep dispatching other jobs
+                                del active[job_id]
+                                log.exception("Job %s failed unexpectedly", job_id)
+                                _fail_interrupted_job(job_id)
+
+                    capacity = max(0, max(1, settings.max_workers) - sum(
+                        entry.future is not None for entry in active.values()
+                    ))
+                    for job_id, entry in active.items():
+                        if not capacity:
+                            break
+                        if entry.future is None and (
+                            entry.resume_at <= time.monotonic() or _is_cancelled(job_id)
+                        ):
+                            entry.future = job_pool.submit(next, entry.steps)
+                            entry.future.add_done_callback(lambda _future: notify())
+                            capacity -= 1
+                    blocked_devices = set().union(*(entry.devices for entry in active.values()))
+                    blocked_serial = any(entry.serial for entry in active.values())
+                    rows = query(
+                        "SELECT id, action FROM jobs WHERE status = 'pending' "
+                        "AND cancel_flag=0 "
+                        "AND (scheduled_at IS NULL OR scheduled_at <= datetime('now')) "
+                        "ORDER BY id"
+                    )
+                    for row in rows:
+                        job_id = int(row["id"])
+                        if job_id in active:
+                            continue
+                        devices, serial = _job_resources(job_id, row["action"])
+                        if blocked_serial or devices & blocked_devices or (serial and active):
+                            if blocked_serial:
+                                reason = "Waiting for an earlier serial job"
+                            elif devices & blocked_devices:
+                                reason = "Waiting for another job on a selected router"
+                            else:
+                                reason = "Waiting for other jobs to finish"
+                            blocked_devices.update(devices)
+                            blocked_serial = blocked_serial or serial
+                            _mark_job_waiting(job_id, reason)
+                            continue
+                        if not capacity:
+                            blocked_devices.update(devices)
+                            blocked_serial = blocked_serial or serial
+                            _mark_job_waiting(job_id, "Waiting for an available job slot")
+                            continue
+                        entry = _ActiveJob(
+                            _run_job_steps(job_id, pre_reserve_sessions=True), devices, serial
+                        )
+                        entry.future = job_pool.submit(next, entry.steps)
+                        active[job_id] = entry
+                        entry.future.add_done_callback(lambda _future: notify())
+                        blocked_devices.update(devices)
+                        blocked_serial = blocked_serial or serial
+                        capacity -= 1
+                    timeout = 2.0
+                    if capacity:
+                        deadlines = [
+                            entry.resume_at for entry in active.values() if entry.future is None
+                        ]
+                        if deadlines:
+                            timeout = min(timeout, max(0.0, min(deadlines) - time.monotonic()))
+                    _wakeup.wait(timeout=timeout)
+                    _wakeup.clear()
+                except Exception:  # noqa: BLE001 - the dispatcher must keep running
+                    log.exception("Job dispatcher error")
+                    _stop.wait(2)
+            # Resume paused jobs on shutdown so their remaining items are
+            # recorded as interrupted, just like jobs waiting in admission.
+            for job_id, entry in active.items():
+                try:
+                    if entry.future is not None:
+                        entry.future.result()
+                    while True:
+                        job_pool.submit(next, entry.steps).result()
+                except StopIteration:
+                    pass
+                except Exception:  # noqa: BLE001 - reconcile each interrupted job
+                    log.exception("Job %s failed during shutdown", job_id)
+                    _fail_interrupted_job(job_id)
+    finally:
+        if item_pool is not None:
+            item_pool.shutdown(wait=True)
+        if _item_pool is item_pool:
+            _item_pool = None
+            _admission = None
+
+
+def _job_resources(job_id: int, action_name: str) -> tuple[set[int], bool]:
+    """Treat overlapping jobs as conflicting until their earlier job finishes."""
+    devices = set()
+    for row in query(
+        "SELECT DISTINCT device_id FROM job_items "
+        "WHERE job_id=? AND device_id IS NOT NULL", (job_id,),
+    ):
         try:
-            # Scheduled jobs wait until their start time. Maintenance is often
-            # scheduled overnight, when sites have fewer active users.
-            row = query_one(
-                "SELECT id FROM jobs WHERE status = 'pending' "
-                "AND (scheduled_at IS NULL OR scheduled_at <= datetime('now')) "
-                "ORDER BY id LIMIT 1"
-            )
-            if row is None:
-                _wakeup.wait(timeout=2.0)
-                _wakeup.clear()
-                continue
-            _run_job(int(row["id"]))
-        except Exception:  # noqa: BLE001 - the dispatcher must keep running
-            log.exception("Job dispatcher error")
-            time.sleep(2)
+            devices.add(int(row["device_id"]))
+        except (TypeError, ValueError):
+            # The runner records malformed references as per-item errors.
+            continue
+    if action_name == "panel_archive":
+        return devices, True
+    try:
+        return devices, bool(get_action(action_name).serial)
+    except ValueError:
+        return devices, True
+
+
+def _mark_job_waiting(job_id: int, reason: str) -> None:
+    execute(
+        "UPDATE job_items SET result=? WHERE job_id=? AND status='pending' "
+        "AND COALESCE(result,'')<>? "
+        "AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='pending' AND cancel_flag=0)",
+        (reason, job_id, reason, job_id),
+    )
 
 
 def _housekeeping_loop() -> None:
@@ -422,13 +577,29 @@ def _run_schedule(rule: dict[str, Any]) -> None:
         _schedule_result(rule["id"], f"Error: {exc}")
         return
 
-    _schedule_result(rule["id"], "Job %d, devices: %d" % (job_id, len(devices)))
+    _schedule_job_result(
+        int(rule["id"]), job_id, "Job %d, devices: %d" % (job_id, len(devices)),
+        active_only=True,
+    )
     log_audit("scheduler", "Backup on schedule", name, f"job {job_id}")
 
 
 def _schedule_result(schedule_id: int, text: str) -> None:
     """Store the result of the rule's last run for display in the interface."""
     execute("UPDATE backup_schedules SET last_result = ? WHERE id = ?", (text, schedule_id))
+
+
+def _schedule_job_result(
+    schedule_id: int, job_id: int, text: str, *, active_only: bool = False,
+) -> None:
+    """Do not overwrite a finished or newer run with an older queue message."""
+    active_clause = " AND status IN ('pending','running')" if active_only else ""
+    execute(
+        "UPDATE backup_schedules SET last_result=? WHERE id=? "
+        "AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND schedule_id=?" + active_clause + ") "
+        "AND NOT EXISTS (SELECT 1 FROM jobs WHERE schedule_id=? AND id>?)",
+        (text, schedule_id, job_id, schedule_id, schedule_id, job_id),
+    )
 
 
 def _update_scheduled_backup_result(
@@ -462,7 +633,7 @@ def _update_scheduled_backup_result(
     )
     if retention_error:
         result += "; retention cleanup failed"
-    _schedule_result(schedule_id, result)
+    _schedule_job_result(schedule_id, job_id, result)
 
 
 def _run_panel_archive_job(job: dict[str, Any]) -> None:
@@ -531,7 +702,18 @@ def _run_panel_archive_job(job: dict[str, Any]) -> None:
 
 
 def _run_job(job_id: int) -> None:
-    """Run a whole job by distributing its devices across the worker pool."""
+    """Run a job synchronously when called outside the dispatcher."""
+    for delay in _run_job_steps(job_id):
+        for _ in range(int(delay)):
+            if _stop.is_set() or _is_cancelled(job_id):
+                break
+            time.sleep(1)
+
+
+def _run_job_steps(job_id: int, *, pre_reserve_sessions: bool = False) -> Iterator[float]:
+    """Run each batch and yield its pause so the dispatcher can serve other jobs."""
+    if _stop.is_set():
+        return
     claimed = execute_changes(
         "UPDATE jobs SET status='running', started_at=? "
         "WHERE id=? AND status='pending' AND cancel_flag=0",
@@ -545,7 +727,26 @@ def _run_job(job_id: int) -> None:
         return
 
     if job["action"] == "panel_archive":
-        _run_panel_archive_job(dict(job))
+        admission = _admission or JobAdmission(1)
+        with admission.reserve(
+            [], serial=True, cancelled=lambda: _stop.is_set() or _is_cancelled(job_id)
+        ) as acquired:
+            if acquired:
+                _run_panel_archive_job(dict(job))
+            else:
+                item = query_one("SELECT id FROM job_items WHERE job_id=?", (job_id,))
+                cancelled = _is_cancelled(job_id)
+                if item and cancelled:
+                    _skip_pending_item(job_id, int(item["id"]), "Job cancelled")
+                elif item:
+                    _finish_item(
+                        job_id, int(item["id"]), "error",
+                        "Job interrupted by service shutdown",
+                    )
+                execute(
+                    "UPDATE jobs SET status=?, finished_at=? WHERE id=?",
+                    ("cancelled" if cancelled else "done", utcnow(), job_id),
+                )
         return
 
     log.info("Job %s “%s”: started, %s devices (started by %s)",
@@ -574,12 +775,30 @@ def _run_job(job_id: int) -> None:
     params["_username"] = job["username"] or ""
 
     items = query("SELECT * FROM job_items WHERE job_id = ? ORDER BY id", (job_id,))
+    retention_error = False
+    keep = 0
+    if job["schedule_id"] and job["action"] == "backup":
+        try:
+            value = params.get("_scheduled_keep")
+            if value is None:
+                rule = query_one(
+                    "SELECT keep FROM backup_schedules WHERE id = ?", (job["schedule_id"],)
+                )
+                value = rule["keep"] if rule else 0
+            keep = _as_int(value, 0)
+        except Exception:  # noqa: BLE001 - report retention failure in the schedule
+            retention_error = True
+            log.exception("Schedule %s backup retention setup failed", job["schedule_id"])
 
     # Actions can declare batch_size and batch_pause for operations such as
     # upgrades or reboots. Process devices in groups with a pause to allow
     # the operator time to stop the job.
     batch_size = _as_int(params.get("batch_size"), 0)
     batch_pause = _as_int(params.get("batch_pause"), 0)
+    failure_limit = (
+        max(0, _as_int(params.get("failure_limit"), 0))
+        if job["action"] == "upgrade_ros" else 0
+    )
 
     # Some actions must not run on multiple devices at once, even when all are
     # available. For example, simultaneous bandwidth tests to the same target
@@ -592,20 +811,98 @@ def _run_job(job_id: int) -> None:
         if batch_size > 0 else [items]
     )
 
-    for index, batch in enumerate(batches):
-        workers = max(1, min(settings.max_workers, len(batch)))
-        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="tikpilot") as pool:
-            list(pool.map(lambda item: _run_item(job_id, action, dict(item), params), batch))
+    pool = _item_pool
+    own_pool = pool is None
+    if pool is None:
+        pool = ThreadPoolExecutor(max_workers=max(1, settings.max_workers))
+    admission = _admission or JobAdmission(max(1, settings.max_workers))
+    try:
+        for index, batch in enumerate(batches):
+            futures = []
+            error = False
+            try:
+                pending = list(batch)
+                while pending:
+                    waiting = []
+                    for item in pending:
+                        try:
+                            device_id = int(item["device_id"])
+                        except (TypeError, ValueError):
+                            reason = _job_wait_reason(job_id, failure_limit)
+                            if reason:
+                                _stop_waiting_item(job_id, int(item["id"]), reason)
+                            else:
+                                _finish_item(
+                                    job_id, int(item["id"]), "error",
+                                    "The device was removed from the database",
+                                )
+                            continue
+                        with ExitStack() as reservation:
+                            if pre_reserve_sessions:
+                                reason = _job_wait_reason(job_id, failure_limit)
+                                if reason:
+                                    _stop_waiting_item(job_id, int(item["id"]), reason)
+                                    continue
+                                lock = sessions.pool.try_reserve(device_id)
+                                if lock is None:
+                                    execute(
+                                        "UPDATE job_items SET result=? WHERE id=? "
+                                        "AND status='pending' AND COALESCE(result,'')<>?",
+                                        ("Waiting for the monitoring session", item["id"],
+                                         "Waiting for the monitoring session"),
+                                    )
+                                    waiting.append(item)
+                                    continue
+                                reservation.callback(lock.release)
+                            execute(
+                                "UPDATE job_items SET result=? WHERE id=? AND status='pending'",
+                                ("Waiting for a router or an available job slot", item["id"]),
+                            )
+                            acquired = reservation.enter_context(admission.reserve(
+                                [device_id],
+                                serial=getattr(action, "serial", False),
+                                cancelled=lambda: _job_wait_reason(job_id, failure_limit) is not None,
+                            ))
+                            if not acquired:
+                                _stop_waiting_item(
+                                    job_id, int(item["id"]),
+                                    _job_wait_reason(job_id, failure_limit) or "Job cancelled",
+                                )
+                                continue
+                            held = reservation.pop_all()
+                            try:
+                                future = pool.submit(
+                                    _run_reserved_item, held, job_id, action, dict(item), params,
+                                    keep, job["schedule_id"], failure_limit, pre_reserve_sessions,
+                                )
+                            except BaseException:
+                                held.close()
+                                raise
+                            futures.append(future)
+                    pending = waiting
+                    if pending:
+                        yield 0.1
+            finally:
+                # No recovery may touch an item until every submitted operation
+                # has finished, including when one future raises unexpectedly.
+                for future in futures:
+                    try:
+                        retention_error = bool(future.result()) or retention_error
+                    except Exception:
+                        log.exception("Job %s item failed unexpectedly", job_id)
+                        error = True
+            if error:
+                raise RuntimeError("An item failed unexpectedly")
 
-        # Pause before the next batch, unless the job has been cancelled.
-        is_last = index == len(batches) - 1
-        if batch_pause > 0 and not is_last and not _is_cancelled(job_id):
-            log.info("Job %s: batch %s/%s complete, pausing for %s s",
-                     job_id, index + 1, len(batches), batch_pause)
-            for _ in range(batch_pause):
-                if _stop.is_set() or _is_cancelled(job_id):
-                    break
-                time.sleep(1)
+            # Pause before the next batch, unless the job has been cancelled.
+            is_last = index == len(batches) - 1
+            if batch_pause > 0 and not is_last and not _job_wait_reason(job_id, failure_limit):
+                log.info("Job %s: batch %s/%s complete, pausing for %s s",
+                         job_id, index + 1, len(batches), batch_pause)
+                yield float(batch_pause)
+    finally:
+        if own_pool:
+            pool.shutdown(wait=True)
 
     cancelled = query_one("SELECT cancel_flag FROM jobs WHERE id = ?", (job_id,))
     final_status = "cancelled" if cancelled and cancelled["cancel_flag"] else "done"
@@ -615,40 +912,6 @@ def _run_job(job_id: int) -> None:
              job_id, job["action_label"],
              "cancelled" if final_status == "cancelled" else "completed",
              totals["ok_count"], totals["fail_count"])
-    retention_error = False
-    if job["schedule_id"] and job["action"] == "backup":
-        try:
-            keep = params.get("_scheduled_keep")
-            if keep is None:
-                rule = query_one(
-                    "SELECT keep FROM backup_schedules WHERE id = ?",
-                    (job["schedule_id"],),
-                )
-                keep = rule["keep"] if rule else 0
-            keep = _as_int(keep, 0)
-            # A partial file from a failed device must not replace its last
-            # complete backup set.
-            backup_devices = query(
-                "SELECT DISTINCT b.device_id FROM backups AS b "
-                "JOIN job_items AS i "
-                "ON i.job_id = b.job_id AND i.device_id = b.device_id "
-                "WHERE b.job_id = ? AND b.device_id IS NOT NULL "
-                "AND i.status = 'ok'",
-                (job_id,),
-            )
-            removed_total = 0
-            if keep > 0:
-                for row in backup_devices:
-                    removed_total += prune_backups([int(row["device_id"])], keep)
-            log.info(
-                "Schedule %s retention complete: keep %d sets per device, "
-                "pruned %d files across %d devices",
-                job["schedule_id"], keep, removed_total, len(backup_devices),
-            )
-        except Exception:  # noqa: BLE001 - keep the job status visible; log cleanup failure
-            retention_error = True
-            log.exception("Schedule %s backup retention failed", job["schedule_id"])
-
     # The job page must not report completion until scheduled retention has
     # finished; cleanup may take longer when backups are on a network mount.
     execute(
@@ -663,10 +926,142 @@ def _run_job(job_id: int) -> None:
             retention_error=retention_error,
         )
 
+def _run_reserved_item(
+    reservation: ExitStack, job_id: int, action: Any, item: dict[str, Any],
+    params: dict[str, Any], keep: int, schedule_id: int | None, failure_limit: int,
+    session_reserved: bool = False,
+) -> bool:
+    """Release router admission even if an item raises unexpectedly."""
+    with reservation:
+        reason = _job_wait_reason(job_id, failure_limit)
+        if reason:
+            _stop_waiting_item(job_id, int(item["id"]), reason)
+            return False
+        target_id = (
+            _as_int(params.get("target_id"), 0)
+            if getattr(action, "name", "") == "speedtest" else 0
+        )
+        if target_id and target_id != int(item["device_id"]):
+            with sessions.pool.reserve_external(
+                target_id, cancelled=lambda: _job_wait_reason(job_id, failure_limit) is not None,
+            ) as acquired:
+                if not acquired:
+                    _stop_waiting_item(
+                        job_id, int(item["id"]),
+                        _job_wait_reason(job_id, failure_limit) or "Job cancelled",
+                    )
+                    return False
+                _invoke_item(job_id, action, item, params, session_reserved)
+        else:
+            _invoke_item(job_id, action, item, params, session_reserved)
+        if keep <= 0:
+            return False
+        try:
+            successful_backup = query_one(
+                "SELECT 1 FROM job_items i WHERE i.id=? AND i.status='ok' "
+                "AND EXISTS (SELECT 1 FROM backups b WHERE b.job_id=? AND b.device_id=?)",
+                (item["id"], job_id, item["device_id"]),
+            )
+            if successful_backup:
+                removed = prune_backups([int(item["device_id"])], keep)
+                log.info(
+                    "Schedule %s: pruned %s backup files for device %s",
+                    schedule_id, removed, item["device_id"],
+                )
+            return False
+        except Exception:  # noqa: BLE001 - keep the job outcome and report retention failure
+            log.exception("Schedule %s backup retention failed", schedule_id)
+            return True
+
+
+def _invoke_item(
+    job_id: int, action: Any, item: dict[str, Any], params: dict[str, Any],
+    session_reserved: bool = False,
+) -> None:
+    """Record unexpected failures before releasing the device reservation."""
+    try:
+        if session_reserved:
+            _run_item(job_id, action, item, params, session_reserved=True)
+        else:
+            _run_item(job_id, action, item, params)
+    except Exception:
+        changed = execute_changes(
+            "UPDATE job_items SET status='error', result=?, finished_at=? "
+            "WHERE id=? AND status IN ('pending','running')",
+            ("Job interrupted by an internal error", utcnow(), item["id"]),
+        )
+        if changed:
+            _bump(job_id, ok=False)
+        raise
+
+
+def _fail_interrupted_job(job_id: int) -> None:
+    """Reconcile one job after all of its submitted operations have stopped."""
+    conn = get_conn()
+    now = utcnow()
+    with write_lock:
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            job = conn.execute(
+                "SELECT status, cancel_flag, schedule_id, action FROM jobs WHERE id=?",
+                (job_id,),
+            ).fetchone()
+            if job is None or job["status"] != "running":
+                conn.rollback()
+                return
+            conn.execute(
+                "UPDATE job_items SET status='error', result=?, finished_at=? "
+                "WHERE job_id=? AND status IN ('pending','running')",
+                ("Job interrupted by an internal error", now, job_id),
+            )
+            conn.execute(
+                "UPDATE jobs SET status=?, finished_at=?, "
+                "done=(SELECT COUNT(*) FROM job_items WHERE job_id=? "
+                "AND status IN ('ok','error','skipped')), "
+                "ok_count=(SELECT COUNT(*) FROM job_items WHERE job_id=? AND status='ok'), "
+                "fail_count=(SELECT COUNT(*) FROM job_items WHERE job_id=? AND status='error') "
+                "WHERE id=?",
+                ("cancelled" if job["cancel_flag"] else "done",
+                 now, job_id, job_id, job_id, job_id),
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+    if job["schedule_id"] and job["action"] == "backup":
+        _update_scheduled_backup_result(
+            job_id, int(job["schedule_id"]),
+            "cancelled" if job["cancel_flag"] else "done",
+        )
+
+
 def _is_cancelled(job_id: int) -> bool:
     """Return whether cancellation has been requested for a job."""
     row = query_one("SELECT cancel_flag FROM jobs WHERE id = ?", (job_id,))
     return bool(row and row["cancel_flag"])
+
+
+def _job_wait_reason(job_id: int, failure_limit: int) -> str | None:
+    """Explain why an item must not begin a new device operation."""
+    if _is_cancelled(job_id):
+        return "Job cancelled"
+    if _stop.is_set():
+        return "Job interrupted by service shutdown"
+    if failure_limit > 0:
+        row = query_one(
+            "SELECT COUNT(*) AS count FROM job_items WHERE job_id=? AND status='error'",
+            (job_id,),
+        )
+        if row and row["count"] >= failure_limit:
+            return FAILURE_LIMIT_STOPPED
+    return None
+
+
+def _stop_waiting_item(job_id: int, item_id: int, reason: str) -> None:
+    if reason == "Job interrupted by service shutdown":
+        _finish_item(job_id, item_id, "error", reason)
+    else:
+        _skip_pending_item(job_id, item_id, reason)
 
 
 def _as_int(value: Any, default: int) -> int:
@@ -677,7 +1072,10 @@ def _as_int(value: Any, default: int) -> int:
         return default
 
 
-def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any]) -> None:
+def _run_item(
+    job_id: int, action, item: dict[str, Any], params: dict[str, Any],
+    *, session_reserved: bool = False,
+) -> None:
     """Run one device item within a job."""
     item_id = item["id"]
 
@@ -685,6 +1083,37 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
     if _is_cancelled(job_id):
         _skip_pending_item(job_id, item_id, "Job cancelled")
         return
+
+    retry_check = None
+    failure_limit = (
+        max(0, _as_int(params.get("failure_limit"), 0))
+        if getattr(action, "name", "") == "upgrade_ros" else 0
+    )
+    if "_retry_user_id" in params:
+        from . import retry_guard
+
+        def retry_check() -> bool:
+            return retry_guard.allowed(
+                params["_retry_user_id"], str(params.get("_username") or ""), action.name,
+                int(item["device_id"]), params,
+            )
+
+        if not retry_check():
+            _finish_item(
+                job_id, item_id, "error",
+                "Retry permission or device access is no longer available",
+            )
+            return
+
+    def preflight() -> bool:
+        reason = _job_wait_reason(job_id, failure_limit)
+        if reason == "Job cancelled":
+            raise _ItemCancelled
+        if reason == "Job interrupted by service shutdown":
+            raise _ItemInterrupted
+        if reason == FAILURE_LIMIT_STOPPED:
+            raise _ItemFailureLimit
+        return retry_check() if retry_check else True
 
     device = query_one("SELECT * FROM devices WHERE id = ?", (item["device_id"],))
     if device is None:
@@ -700,7 +1129,7 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
     device["group_name"] = group["name"] if group else ""
 
     claimed = execute_changes(
-        "UPDATE job_items SET status='running', started_at=? "
+        "UPDATE job_items SET status='running', started_at=?, result='' "
         "WHERE id=? AND status='pending' "
         "AND EXISTS (SELECT 1 FROM jobs WHERE id=? AND status='running' AND cancel_flag=0)",
         (utcnow(), item_id, job_id),
@@ -715,12 +1144,32 @@ def _run_item(job_id: int, action, item: dict[str, Any], params: dict[str, Any])
     try:
         # Reuse the pool's persistent session if the monitor already has one
         # open for this device.
-        with sessions.pool.borrow(device) as mt:
+        lease_options = {}
+        if retry_check or failure_limit or session_reserved:
+            lease_options["before_connect"] = preflight
+        if session_reserved:
+            lease_options["reserved"] = True
+        lease = sessions.pool.borrow(device, **lease_options)
+        with lease as mt:
             connected = True
             # Refresh cached state after a successful connection and pass it
             # through `device` so handlers do not need to poll again.
             device["_info"] = _refresh_device_cache(device["id"], mt)
+            if (retry_check or failure_limit) and not preflight():
+                raise sessions.SessionPermissionDenied
             result = action.handler(mt, device, params)
+    except _ItemCancelled:
+        _skip_running_item(job_id, item_id, "Job cancelled")
+        return
+    except _ItemFailureLimit:
+        _skip_running_item(job_id, item_id, FAILURE_LIMIT_STOPPED)
+        return
+    except _ItemInterrupted:
+        status_text = "error"
+        result = "Job interrupted by service shutdown"
+    except sessions.SessionPermissionDenied:
+        status_text = "error"
+        result = "Retry permission or device access is no longer available"
     except DeviceError as exc:
         status_text = "error"
         result = str(exc)
@@ -763,6 +1212,17 @@ def _skip_pending_item(job_id: int, item_id: int, reason: str) -> None:
     changed = execute_changes(
         "UPDATE job_items SET status='skipped', result=?, finished_at=? "
         "WHERE id=? AND status='pending'",
+        (reason, utcnow(), item_id),
+    )
+    if changed:
+        _bump(job_id, ok=False, skipped=True)
+
+
+def _skip_running_item(job_id: int, item_id: int, reason: str) -> None:
+    """Skip an item that was waiting for a session before starting its action."""
+    changed = execute_changes(
+        "UPDATE job_items SET status='skipped', result=?, finished_at=? "
+        "WHERE id=? AND status='running'",
         (reason, utcnow(), item_id),
     )
     if changed:

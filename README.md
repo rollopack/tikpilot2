@@ -1240,7 +1240,32 @@ tar czf tikpilot2-$(date +%F).tar.gz data/ .env
 | `COOKIE_SECURE` | `0` | set to `1` when running behind HTTPS |
 
 About `MAX_WORKERS`: 12 threads is a reasonable default. For larger fleets,
-increase it gradually while watching the router links and server CPU.
+increase it gradually while watching the router links and server CPU. All job
+device operations share this limit; monitoring has its own `MONITOR_WORKERS`
+limit. Actions marked serial run exclusively across jobs. Jobs waiting for a
+router or a free slot display that state in their device results. Jobs sharing
+a router wait for the earlier job to finish, while independent jobs may
+proceed, including while other jobs pause between batches or wait for monitoring
+sessions. During a graceful shutdown, in-flight operations finish, waiting
+items in running jobs are interrupted, and unstarted jobs remain queued.
+Shutdown can therefore take as long as the active operations. Use only one
+Uvicorn process: these limits and locks are process-local.
+
+Once a job has completed some devices, its remaining time is estimated from
+the elapsed time and completed fraction. This is approximate: device speeds,
+queueing and batch pauses can change the actual duration.
+
+From a finished job, **Retry failed devices** creates a new job for its failed
+devices visible to you. Only the original operator or a full administrator can
+retry it; scheduled jobs and jobs containing saved passwords or free-form
+commands require a full administrator. Action permissions, device scope,
+secondary targets, and sensitive-export settings are checked again before
+connecting. Panel archive jobs cannot be retried this way.
+
+The RouterOS upgrade form can stop starting new devices after a chosen number
+of errors, including timeouts. The default `0` disables the limit. Devices
+whose operation has already started finish; devices not started are marked
+skipped with the reason. Retrying failed devices does not include skipped ones.
 
 ---
 

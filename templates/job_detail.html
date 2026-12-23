@@ -19,11 +19,23 @@
         {% if job.status in ('pending', 'running') %}
             <button class="btn danger" id="job-cancel" onclick="cancelJob({{ job.id }})">Cancel</button>
         {% endif %}
+        {% if can_retry_action %}
+            <span id="job-retry-wrapper"{% if not can_retry %} hidden{% endif %}>
+                <button class="btn" type="button" id="job-retry-failed"
+                        data-job-id="{{ job.id }}"
+                        data-confirm="{{ _('Retry the failed devices? This action cannot be undone.') if retry_dangerous else _('Retry the failed devices?') }}">{{ _("Retry failed devices") }}</button>
+                <span id="job-retry-error" role="alert"></span>
+            </span>
+        {% endif %}
         <a class="btn" href="/jobs">Back to jobs</a>
     </div>
 </div>
 
-<!-- --------------------------------------------------------------- прогресс -->
+<div id="job-stop-notice"{% if not stopped_on_limit %} hidden{% endif %}>
+    <div class="alert warn" role="status">{{ _("Stopped after reaching the failure limit") }}</div>
+</div>
+
+<!-- --------------------------------------------------------------- progress -->
 <div class="panel">
     <div class="panel-body">
     <div style="display:flex;justify-content:space-between;margin-bottom:8px;flex-wrap:wrap;gap:10px">
@@ -31,6 +43,9 @@
             {{ job.done }} of {{ job.total }}
             ({{ ((job.done / job.total * 100) | round | int) if job.total else 0 }}%)
         </div>
+        <div id="job-eta" class="small muted" hidden
+             data-label="{{ _('Estimated time remaining: about %s min') }}"
+             data-server-time="{{ server_time }}"></div>
         <div class="small">
             {{ _("Succeeded:") }} <strong style="color:var(--ok)" id="job-ok">{{ job.ok_count }}</strong> ·
             {{ _("Errors:") }} <strong style="color:var(--err)" id="job-fail">{{ job.fail_count }}</strong>
@@ -43,7 +58,7 @@
     </div>
 </div>
 
-<!-- -------------------------------------------------------------- параметры -->
+<!-- -------------------------------------------------------------- parameters -->
 {% if params %}
 <div class="panel">
     <h2>Parameters</h2>
@@ -53,10 +68,7 @@
             {% for p in params %}
                 <tr>
                     <td class="nowrap muted" style="width:220px">{{ p.label | t }}</td>
-                    {# Переводим только подписи из выпадающих списков: это наши
-                       строки. Введённое человеком остаётся как есть, иначе
-                       команда из библиотеки однажды совпадёт с ключом каталога
-                       и превратится на английской странице во что-то другое. #}
+                    {# Translate application-authored labels, not user input. #}
                     <td class="result-cell">{% if p.secret %}••••••••{% elif p.translate %}{{ p.value | t }}{% else %}{{ p.value }}{% endif %}</td>
                 </tr>
             {% endfor %}
@@ -66,7 +78,7 @@
 </div>
 {% endif %}
 
-<!-- ------------------------------------------------------------ результаты -->
+<!-- ------------------------------------------------------------ results -->
 <div class="panel">
     <h2>{{ _("Results by device") }}</h2>
     <div class="table-wrap">
@@ -89,7 +101,12 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="/static/job_stop.js"></script>
 {% if job.status in ('pending', 'running') %}
+<script src="/static/job_eta.js"></script>
 <script>pollJob({{ job.id }});</script>
+{% endif %}
+{% if can_retry_action %}
+<script src="/static/job_retry.js"></script>
 {% endif %}
 {% endblock %}

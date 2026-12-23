@@ -10970,30 +10970,42 @@ def test_schedule_creates_a_backup_job(client, router):
 
     from app import worker
 
-    assert worker.run_due_schedules() == [rule["id"]]
+    with _only_enabled_devices([device_id]):
+        assert worker.run_due_schedules() == [rule["id"]]
+        job = query_one("SELECT * FROM jobs WHERE schedule_id = ?", (rule["id"],))
+        assert job is not None, "задача по расписанию не создана"
+        worker.cancel_job(int(job["id"]))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if query_one("SELECT status FROM jobs WHERE id=?", (job["id"],))["status"] in (
+                "done", "cancelled",
+            ):
+                break
+            time.sleep(0.05)
+        assert query_one("SELECT status FROM jobs WHERE id=?", (job["id"],))["status"] in (
+            "done", "cancelled",
+        )
 
-    job = query_one("SELECT * FROM jobs WHERE schedule_id = ?", (rule["id"],))
-    assert job is not None, "задача по расписанию не создана"
-    assert job["action"] == "backup"
-    assert job["username"] == "scheduler"
+        assert job["action"] == "backup"
+        assert job["username"] == "scheduler"
 
-    # Время следующего запуска сдвинулось вперёд, повтора не будет
-    again = query_one("SELECT * FROM backup_schedules WHERE id = ?", (rule["id"],))
-    assert again["next_run_at"] > overdue
-    assert again["last_run_at"], "запуск не отмечен"
-    assert worker.run_due_schedules() == []
+        # Время следующего запуска сдвинулось вперёд, повтора не будет
+        again = query_one("SELECT * FROM backup_schedules WHERE id = ?", (rule["id"],))
+        assert again["next_run_at"] > overdue
+        assert again["last_run_at"], "запуск не отмечен"
+        assert worker.run_due_schedules() == []
 
-    # Пароли в текстовый export по расписанию не попадают: такой файл лежит
-    # на диске месяцами, и решение о нём принимается руками
-    params = json.loads(job["params_json"])
-    assert params["do_binary"] == "1" and params["do_export"] == "1"
-    assert params["show_sensitive"] == ""
-    assert rule["show_sensitive"] == 0
+        # Пароли в текстовый export по расписанию не попадают: такой файл лежит
+        # на диске месяцами, и решение о нём принимается руками
+        params = json.loads(job["params_json"])
+        assert params["do_binary"] == "1" and params["do_export"] == "1"
+        assert params["show_sensitive"] == ""
+        assert rule["show_sensitive"] == 0
 
-    assert device_id in [
-        int(i["device_id"]) for i in query(
-            "SELECT device_id FROM job_items WHERE job_id = ?", (job["id"],))
-    ]
+        assert device_id in [
+            int(i["device_id"]) for i in query(
+                "SELECT device_id FROM job_items WHERE job_id = ?", (job["id"],))
+        ]
 
 
 def test_schedule_copies_to_keep_is_per_rule_and_defaults_new_rules_to_three(
@@ -11181,10 +11193,22 @@ def test_schedule_can_include_sensitive_export(client, router, monkeypatch):
 
     from app import worker
 
-    assert worker.run_due_schedules() == [rule["id"]]
-    job = query_one("SELECT * FROM jobs WHERE schedule_id = ?", (rule["id"],))
-    params = json.loads(job["params_json"])
-    assert params["show_sensitive"] == "1"
+    with _only_enabled_devices([device_id]):
+        assert worker.run_due_schedules() == [rule["id"]]
+        job = query_one("SELECT * FROM jobs WHERE schedule_id = ?", (rule["id"],))
+        worker.cancel_job(int(job["id"]))
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            if query_one("SELECT status FROM jobs WHERE id=?", (job["id"],))["status"] in (
+                "done", "cancelled",
+            ):
+                break
+            time.sleep(0.05)
+        assert query_one("SELECT status FROM jobs WHERE id=?", (job["id"],))["status"] in (
+            "done", "cancelled",
+        )
+        params = json.loads(job["params_json"])
+        assert params["show_sensitive"] == "1"
 
 
 def test_only_last_backup_sets_are_kept(client, router):

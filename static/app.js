@@ -637,6 +637,7 @@ function pollJob(jobId) {
             $('#job-progress-text').textContent = T('%1 of %2 (%3%)').replace('%1', job.done).replace('%2', job.total).replace('%3', percent);
             $('#job-ok').textContent = job.ok_count;
             $('#job-fail').textContent = job.fail_count;
+            if (typeof updateJobEta === 'function') { updateJobEta(job); }
 
             const badge = $('#job-status');
             badge.className = 'badge ' + job.status;
