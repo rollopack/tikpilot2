@@ -9701,6 +9701,8 @@ def test_wireguard_peer_client_page_is_separate_and_uses_inventory(client, route
     assert "Peer client" in response.text
     assert "Telefono" in response.text
     assert "10.30.0.2" in response.text
+    assert 'id="wg-peer-hide-managed"' in response.text
+    assert 'id="wg-peer-hide-offline"' in response.text
     assert "No endpoint is saved for client peers" in response.text
     # La pagina site-to-site resta inalterata e raggiungibile.
     assert client.get("/wireguard").status_code == 200

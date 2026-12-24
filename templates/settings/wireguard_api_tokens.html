@@ -116,6 +116,17 @@ Content-Type: application/json
                           onsubmit="return confirm('{{ _('Revoke this API token?') }}')">
                         <button class="btn sm danger" type="submit">{{ _("Revoke") }}</button>
                     </form>
+                    {% elif token.state == 'revoked' %}
+                    <form method="post" action="/settings/wireguard-api-tokens/{{ token.id }}/delete"
+                          onsubmit="return confirm('{{ _('Delete this revoked API token?') }}')">
+                        <button class="btn sm btn-icon danger" type="submit"
+                                aria-label="{{ _('Delete') }} {{ token.label }}"
+                                title="{{ _('Delete') }}">
+                            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <use href="#i-trash"/>
+                            </svg>
+                        </button>
+                    </form>
                     {% endif %}
                 </td>
             </tr>

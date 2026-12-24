@@ -6,11 +6,12 @@ import hashlib
 import secrets
 from typing import Any, Iterable
 
-from .database import execute, query, query_one, utcnow
+from .database import execute, execute_changes, query, query_one, utcnow, write_lock
 
 TOKEN_PREFIX = "tkwg_"
 API_ACTIONS = frozenset({
     "check_peer", "create_peer", "regenerate_peer", "delete_peer", "toggle_peer",
+    "add_to_fleet",
 })
 EXPIRY_DAYS = frozenset({30, 90, 365})
 
@@ -135,6 +136,25 @@ def revoke_token(token_id: int) -> dict[str, Any] | None:
         "UPDATE wg_api_tokens SET revoked_at=COALESCE(revoked_at,?) WHERE id=?",
         (utcnow(), int(token_id)),
     )
+    return dict(row)
+
+
+def delete_revoked_token(token_id: int) -> dict[str, Any] | None:
+    """Delete a revoked token only, returning its non-secret audit metadata."""
+    with write_lock:
+        row = query_one(
+            "SELECT id,label FROM wg_api_tokens WHERE id=? AND revoked_at IS NOT NULL "
+            "AND revoked_at!=''",
+            (int(token_id),),
+        )
+        if row is None:
+            return None
+        if not execute_changes(
+            "DELETE FROM wg_api_tokens WHERE id=? AND revoked_at IS NOT NULL "
+            "AND revoked_at!=''",
+            (int(token_id),),
+        ):
+            return None
     return dict(row)
 
 

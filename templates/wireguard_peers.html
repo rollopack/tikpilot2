@@ -110,6 +110,16 @@
             <input id="wg-peer-search" type="search" placeholder="Name, IP or endpoint"
                    value="{{ search_query }}">
         </div>
+        <div class="wg-peer-filters" role="group" aria-label="{{ 'Peer filters' | t }}">
+            <label class="wg-peer-filter">
+                <input id="wg-peer-hide-managed" type="checkbox">
+                {{ "Hide peers already in the fleet" | t }}
+            </label>
+            <label class="wg-peer-filter">
+                <input id="wg-peer-hide-offline" type="checkbox">
+                {{ "Hide offline and disabled peers" | t }}
+            </label>
+        </div>
     </div>
     <nav class="panel-body btn-row wg-peer-pagination" aria-label="{{ 'Peer pagination' | t }}" hidden>
         <button class="btn" type="button" data-page-action="previous">Previous</button>
@@ -224,6 +234,7 @@
 
 {% block scripts %}
 {% if hub %}
+<script src="/static/wireguard_peer_filters.js" defer></script>
 <script src="/static/wireguard_peers.js" defer></script>
 {% endif %}
 <script>
