@@ -194,6 +194,22 @@ Then apply it with `docker compose up -d`. The override file is local and
 excluded from Git and the Docker build context, so repository updates will not
 overwrite it.
 
+To set the container's time zone, add this to `docker-compose.override.yml`,
+merging it under any existing `services.tikpilot2` entry:
+
+```yaml
+services:
+  tikpilot2:
+    environment:
+      TZ: Europe/Rome
+```
+
+Apply the change with:
+
+```bash
+docker compose up -d
+```
+
 The database and keys remain in `./data`; make sure the host directory is
 writable by the container and that the disk or NAS is mounted before starting
 the container. Otherwise, backups may be written to the host's local mount

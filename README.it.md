@@ -272,6 +272,22 @@ aggiornamenti del repository non lo sovrascrivono.
 Monta il disco o il NAS prima di avviare il container e verifica che la
 directory sia scrivibile dall’applicazione.
 
+Per impostare il fuso orario del container, aggiungi questa configurazione a
+`docker-compose.override.yml`, sotto l'eventuale voce `services.tikpilot2`:
+
+```yaml
+services:
+  tikpilot2:
+    environment:
+      TZ: Europe/Rome
+```
+
+Applica la modifica con:
+
+```bash
+docker compose up -d
+```
+
 ### Ubuntu come servizio
 
 ```bash
