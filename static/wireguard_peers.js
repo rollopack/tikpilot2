@@ -79,25 +79,27 @@
     }
 
     function filteredPeers() {
-        const needle = root.getElementById('wg-peer-search').value.trim().toLocaleLowerCase();
-        return peers.filter((peer) => [peer.name, peer.ip, peer.endpoint]
-            .some((value) => String(value || '').toLocaleLowerCase().includes(needle)))
-            .sort((left, right) => {
-                const a = sortValue(left, sort.field);
-                const b = sortValue(right, sort.field);
-                if (sort.field === 'endpoint' && Boolean(a) !== Boolean(b)) {
-                    return a ? -1 : 1;
-                }
-                const comparison = typeof a === 'number' && typeof b === 'number'
-                    ? a - b
-                    : String(a).localeCompare(String(b), undefined, { numeric: true });
-                return comparison * sort.direction;
-            });
+        const filtered = window.TikpilotWireguardPeerFilters.filterPeers(peers, {
+            query: root.getElementById('wg-peer-search').value,
+            hideManaged: root.getElementById('wg-peer-hide-managed').checked,
+            hideOffline: root.getElementById('wg-peer-hide-offline').checked,
+        });
+        return filtered.sort((left, right) => {
+            const a = sortValue(left, sort.field);
+            const b = sortValue(right, sort.field);
+            if (sort.field === 'endpoint' && Boolean(a) !== Boolean(b)) {
+                return a ? -1 : 1;
+            }
+            const comparison = typeof a === 'number' && typeof b === 'number'
+                ? a - b
+                : String(a).localeCompare(String(b), undefined, { numeric: true });
+            return comparison * sort.direction;
+        });
     }
 
     function render() {
         const found = filteredPeers();
-        root.getElementById('wg-peer-count').textContent = peers.length;
+        root.getElementById('wg-peer-count').textContent = found.length;
         const pages = Math.max(1, Math.ceil(found.length / pageSize));
         page = Math.min(page, pages);
         const visible = found.slice((page - 1) * pageSize, page * pageSize);
@@ -463,6 +465,13 @@
     root.getElementById('wg-peer-search').addEventListener('input', () => {
         page = 1;
         render();
+    });
+    [root.getElementById('wg-peer-hide-managed'),
+        root.getElementById('wg-peer-hide-offline')].forEach((filter) => {
+        filter.addEventListener('change', () => {
+            page = 1;
+            render();
+        });
     });
     root.querySelectorAll('[data-sort]').forEach((button) => button.addEventListener('click', () => {
         const field = button.dataset.sort;

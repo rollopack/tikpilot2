@@ -10,12 +10,14 @@ from fastapi.responses import JSONResponse, PlainTextResponse
 
 from .. import wireguard as wg, wireguard_clients as clients
 from ..auth import client_ip, require
-from ..database import log_audit, query, query_one
+from ..crypto import encrypt
+from ..database import execute, log_audit, query, query_one, utcnow, write_lock
 from ..wireguard_api_tokens import (
     API_ACTIONS,
     authenticate_token,
     bearer_token,
     create_token,
+    delete_revoked_token,
     list_tokens,
     revoke_token,
 )
@@ -229,14 +231,45 @@ async def wireguard_public_api(request: Request):
         if disabled is None:
             return _api_error("Invalid disabled value.", 400)
 
+    fleet_values = None
+    if action == "create_peer":
+        add_to_fleet = payload.get("add_to_fleet", False)
+        if not isinstance(add_to_fleet, bool):
+            return _api_error("Invalid add_to_fleet value.", 400)
+        if add_to_fleet:
+            if "add_to_fleet" not in token["scopes"]:
+                return _api_error("Insufficient permissions", 403)
+            try:
+                fleet_values = _validate_fleet_device(payload.get("device"))
+            except ValueError as exc:
+                return _api_error(str(exc), 400)
+
     try:
         if action == "create_peer":
             result = _create_peer(device, interface_name, name)
-            log_audit(
-                f"WireGuard API · {token['label']}", "WireGuard client peer created",
-                name, f"{device['name']} · {interface_name} · {result['ip']}",
-                ip=client_ip(request),
-            )
+            actor = f"WireGuard API · {token['label']}"
+            detail = f"{device['name']} · {interface_name} · {result['ip']}"
+            if fleet_values is not None:
+                _audit_fleet_event(actor, "WireGuard client peer created", name,
+                                   detail, client_ip(request))
+                try:
+                    fleet_id = _add_peer_to_fleet(name, result["ip"], fleet_values)
+                except Exception:  # Preserve the one-time peer export on failure.
+                    _audit_fleet_event(actor, "Device fleet addition failed", name,
+                                       result["ip"], client_ip(request))
+                    return _api_response({
+                        "success": False,
+                        "error": "Peer created, but adding the device to the fleet failed.",
+                        "code": "fleet_add_failed",
+                        "peer": result,
+                    })
+                _audit_fleet_event(actor, "Device added", name, result["ip"],
+                                   client_ip(request))
+                return _api_response({
+                    "success": True, "peer": result, "device": {"id": fleet_id},
+                })
+            log_audit(actor, "WireGuard client peer created", name, detail,
+                      ip=client_ip(request))
             return _api_response({"success": True, "peer": result})
         if action == "regenerate_peer":
             result = _regenerate_peer(device, interface_name, name)
@@ -272,6 +305,51 @@ async def wireguard_public_api(request: Request):
         return _api_response({"success": True, "peer": result})
     except Exception as exc:  # RouterOS failures retain the Manager error envelope.
         return _api_error(_sanitize_error(exc))
+
+
+def _validate_fleet_device(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict) or set(value) - {
+        "username", "password", "api_port", "ftp_port", "ssh_port", "use_ssl",
+    }:
+        raise ValueError("Invalid fleet device settings.")
+    username = value.get("username")
+    password = value.get("password", "")
+    if not isinstance(username, str) or not username.strip() or len(username) > 128:
+        raise ValueError("A valid fleet device username is required.")
+    if not isinstance(password, str) or len(password) > 4096:
+        raise ValueError("Invalid fleet device password.")
+    use_ssl = value.get("use_ssl", False)
+    if not isinstance(use_ssl, bool):
+        raise ValueError("Invalid fleet device TLS setting.")
+    result = {"username": username.strip(), "password": password, "use_ssl": use_ssl}
+    for field, default in (("api_port", 8728), ("ftp_port", 21), ("ssh_port", 22)):
+        port = value.get(field, default)
+        if isinstance(port, bool) or not isinstance(port, int) or not 1 <= port <= 65535:
+            raise ValueError("Invalid fleet device port.")
+        result[field] = port
+    return result
+
+
+def _add_peer_to_fleet(name: str, host: str, values: dict[str, Any]) -> int:
+    password = encrypt(values["password"])
+    now = utcnow()
+    with write_lock:
+        if any(clients.normalize_ip(row["host"]) == host
+               for row in query("SELECT host FROM devices")):
+            raise ValueError("Fleet device address already exists.")
+        return execute(
+            "INSERT INTO devices (name,host,username,password_enc,api_port,ftp_port,"
+            "ssh_port,use_ssl,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)",
+            (name, host, values["username"], password, values["api_port"],
+             values["ftp_port"], values["ssh_port"], values["use_ssl"], now, now),
+        )
+
+
+def _audit_fleet_event(actor: str, action: str, name: str, detail: str, ip: str) -> None:
+    try:
+        log_audit(actor, action, name, detail, ip=ip)
+    except Exception:  # The peer export must remain available if audit storage fails.
+        log.error("WireGuard API audit event could not be recorded: %s", action)
 
 
 def _create_peer(device: dict[str, Any], interface_name: str,
@@ -566,3 +644,21 @@ def revoke_wireguard_api_token(
         ip=client_ip(request),
     )
     return _token_page(request, user, message="API token revoked.")
+
+
+@router.post("/settings/wireguard-api-tokens/{token_id}/delete")
+def delete_wireguard_api_token(
+    request: Request,
+    token_id: int,
+    user=Depends(require("users.manage")),
+):
+    if request.url.scheme != "https":
+        return PlainTextResponse("HTTPS is required.", status_code=426)
+    token = delete_revoked_token(token_id)
+    if token is None:
+        response = _token_page(request, user, error="Only revoked API tokens can be deleted.")
+        response.status_code = 409
+        return response
+    log_audit(user["username"], "WireGuard API token deleted", token["label"],
+              ip=client_ip(request))
+    return _token_page(request, user, message="Revoked API token deleted.")

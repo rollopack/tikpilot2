@@ -2,6 +2,15 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.3.1 — WireGuard peer management
+
+### Added
+
+- WireGuard peer lists can hide offline peers and peers already in the fleet.
+- WireGuard M2M clients can optionally add new peers to the device fleet using
+  a separately authorized token scope.
+- Revoked WireGuard API tokens can be deleted from the token list.
+
 ## 1.3.0 — Concurrent jobs and upgrades
 
 ### Added

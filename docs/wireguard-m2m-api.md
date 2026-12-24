@@ -28,8 +28,11 @@ including one returns `400`. The selected action scopes apply to that token's
 router interface.
 
 The five action scopes are `create_peer`, `check_peer`, `regenerate_peer`,
-`delete_peer`, and `toggle_peer`. A token can be revoked from the same settings
-page.
+`delete_peer`, and `toggle_peer`. The separate `add_to_fleet` scope permits
+optional fleet enrollment during peer creation. Existing tokens do not acquire
+this scope automatically. A token can be revoked from the same settings page;
+revoked tokens can then be deleted from the list. Deleting a token does not
+remove its audit history.
 
 ## Actions
 
@@ -49,6 +52,41 @@ POST /src/public-api.php?action=create_peer
 The name must be unique, case-insensitively, on the token's interface. Tikpilot
 chooses a free tunnel address, generates the key pair and mandatory PSK, adds
 the peer to RouterOS, and returns the client exports.
+
+#### Optional fleet enrollment
+
+A token with both `create_peer` and `add_to_fleet` can also create a device
+in the fleet. For example:
+
+```json
+{
+  "name": "branch-router",
+  "add_to_fleet": true,
+  "device": {
+    "username": "router-user",
+    "password": "<router-password>",
+    "api_port": 8728,
+    "use_ssl": false
+  }
+}
+```
+
+`add_to_fleet` is a JSON boolean and defaults to `false`. The `device` object
+requires a nonempty `username`; `password` is optional and defaults to empty.
+Optional integer ports are `api_port` (default `8728`), `ftp_port` (`21`),
+and `ssh_port` (`22`); each must be between 1 and 65535. `use_ssl` is a JSON
+boolean and defaults to `false`. Other device fields are rejected. The new
+device is enabled, ungrouped, uses the peer name and assigned tunnel IP, and
+stores the router password encrypted. The caller must ensure that the tunnel
+IP is reachable and that the submitted credentials are suitable for RouterOS.
+
+On success the response includes `"device":{"id":<device-id>}` alongside the
+usual `peer` export. Without the option, the response remains unchanged.
+If fleet enrollment fails after RouterOS creates the peer, the peer is **not**
+removed. The response has `success: false`, `code: "fleet_add_failed"`, an
+`error` message and the created `peer` with its one-time exports. It uses HTTP
+`200` and `Cache-Control: no-store`. Save the exports securely and resolve the
+fleet issue separately; do not repeat `create_peer` for the same peer.
 
 ### Check
 
@@ -146,10 +184,12 @@ logs, or source control.
 |---|---|---|
 | `401` | `{"success":false,"error":"Unauthorized"}` | Missing, invalid, expired, or revoked token |
 | `403` | `{"success":false,"error":"Insufficient permissions"}` | Token does not allow this action |
+| `400` | `{"success":false,"error":"..."}` | Invalid fleet enrollment flag or device settings |
 | `400` | `{"success":false,"error":"The server parameter is not supported; this token targets one router interface."}` | Target selection is bound to the bearer token |
 | `400` | `{"success":false,"error":"Invalid disabled value."}` | Invalid `toggle_peer` value |
 | `426` | `{"success":false,"error":"HTTPS is required."}` | The request used plain HTTP |
 | `200` | `{"success":false,"error":"..."}` | Invalid name/body, duplicate or missing peer, unavailable RouterOS operation |
+| `200` | `{"success":false,"code":"fleet_add_failed","peer":{...},"error":"..."}` | Peer created, but fleet enrollment failed; preserve the returned export |
 
 Check the `success` field, including for application errors returned with HTTP
 `200`, to remain compatible with WireGuard Manager clients.
