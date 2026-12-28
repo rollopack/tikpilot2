@@ -1,9 +1,10 @@
-"""Вход, выход и смена пароля администратора."""
+"""Sign-in, sign-out, and administrator password changes."""
 
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
+from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
 
 from ..auth import (
     Forbidden,
@@ -12,24 +13,65 @@ from ..auth import (
     client_ip,
     end_sessions,
     current_user,
+    is_trusted_client,
     make_session_token,
     read_session,
     require,
+    session_epoch,
     set_session_cookie,
 )
+from .. import otp
 from ..config import BASE_DIR, settings
 from ..crypto import hash_password
-from .. import (demo, i18n, invites, loginguard, model_aliases, operator,
+from .. import (demo, i18n, invites, loginguard, model_aliases, notify, operator,
                 permissions, prefs, vendors)
 from ..database import execute, log_audit, query, query_one, utcnow
 from .deps import LANG_COOKIE, form_bool, render, resolve_lang, templates
 
 router = APIRouter()
+_otp_challenge_serializer = URLSafeTimedSerializer(
+    settings.secret_key, salt="tikpilot-otp-challenge")
+
+
+def _otp_challenge(request: Request):
+    """Read the signed, short-lived browser reference to an OTP challenge."""
+    raw = request.cookies.get(otp.CHALLENGE_COOKIE, "")
+    if not raw:
+        return None
+    try:
+        data = _otp_challenge_serializer.loads(
+            raw, max_age=max(600, settings.otp_code_ttl_seconds + 300))
+    except (BadSignature, SignatureExpired):
+        return None
+    challenge_id = str(data.get("challenge") or "")
+    row = query_one(
+        "SELECT id,user_id,purpose,code_hash,attempts,delivery,consumed_at "
+        "FROM otp_challenges "
+        "WHERE id=? AND purpose='login'",
+        (challenge_id,),
+    )
+    if not row or row["consumed_at"]:
+        return None
+    user = query_one("SELECT id,username,is_active,session_epoch FROM users WHERE id=?",
+                     (row["user_id"],))
+    if not user or not user["is_active"]:
+        return None
+    if int(data.get("epoch", -1)) != int(user["session_epoch"] or 0):
+        return None
+    return data, dict(row), dict(user)
+
+
+def _clear_otp_cookie(response) -> None:
+    response.delete_cookie(otp.CHALLENGE_COOKIE, path="/")
+
+
+def _safe_next(value: str) -> str:
+    return value if value.startswith("/") and not value.startswith("//") else "/"
 
 
 @router.get("/login")
 async def login_page(request: Request, next: str = "/"):
-    """Форма входа. Если сессия уже есть — сразу на главную."""
+    """Render the sign-in form, or redirect an existing session to the dashboard."""
     if read_session(request):
         return RedirectResponse("/", status_code=303)
     return templates.TemplateResponse(
@@ -43,14 +85,14 @@ async def login_page(request: Request, next: str = "/"):
             "js_i18n": i18n.js_catalog(resolve_lang(request)),
             "remember_days": settings.session_remember_age // 86400,
         },
+        headers={"Cache-Control": "no-store"},
     )
 
 
-# Поля форм объявлены со значением по умолчанию, а не обязательными.
-# Обязательное поле, пришедшее пустым, отбрасывает сам FastAPI, и человек
-# вместо подсказки «Укажите имя пользователя» получает страницу с JSON
-# про «Field required». Пустое поле это обычная человеческая ошибка,
-# и отвечать на неё должна форма, а не обработчик протокола.
+# Form fields have defaults rather than being required. FastAPI rejects an
+# empty required field before the form can show a useful prompt, returning a
+# JSON "Field required" response instead. An empty value is an ordinary user
+# error, so the form should handle it rather than the protocol layer.
 @router.post("/login")
 async def login_submit(
     request: Request,
@@ -60,11 +102,10 @@ async def login_submit(
     next: str = Form("/"),
 ):
     """
-    Проверка учётных данных и выдача сессионной cookie.
+    Verify credentials and issue a session cookie.
 
-    Пауза после нескольких промахов проверяется до сверки пароля: иначе
-    она не экономила бы ничего, ведь основная цена попытки это как раз
-    проверка хеша.
+    Check the lockout before verifying the password; otherwise it would save
+    no work, because password-hash verification is the expensive part.
     """
     address = client_ip(request)
     if not address:
@@ -105,8 +146,32 @@ async def login_submit(
             status_code=401,
         )
     loginguard.register_success(address)
-    target = next if next.startswith("/") else "/"
-    response = RedirectResponse(target, status_code=303)
+
+    if settings.otp_auth_enabled and not is_trusted_client(request):
+        challenge_id = otp.new_login_challenge(int(user["id"]), address)
+        challenge_token = _otp_challenge_serializer.dumps({
+            "challenge": challenge_id,
+            "epoch": int(session_epoch(user["id"])),
+            "remember": form_bool(remember) == 1,
+            "next": _safe_next(next),
+        })
+        response = RedirectResponse(
+            "/login/otp", status_code=303, headers={"Cache-Control": "no-store"})
+        response.set_cookie(
+            otp.CHALLENGE_COOKIE,
+            challenge_token,
+            max_age=max(600, settings.otp_code_ttl_seconds + 300),
+            httponly=True,
+            samesite="lax",
+            secure=settings.cookie_secure,
+            path="/",
+        )
+        log_audit(user["username"], "Password accepted; OTP required", ip=address)
+        return response
+
+    target = _safe_next(next)
+    response = RedirectResponse(target, status_code=303,
+                                headers={"Cache-Control": "no-store"})
     long = form_bool(remember) == 1
     set_session_cookie(response, make_session_token(user, long), long)
     log_audit(user["username"], "Signed in",
@@ -114,14 +179,179 @@ async def login_submit(
     return response
 
 
+@router.get("/login/otp")
+async def login_otp_page(request: Request):
+    """Choose a verified delivery channel before requesting the OTP."""
+    if not settings.otp_auth_enabled:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    state = _otp_challenge(request)
+    if not state:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    _data, challenge, user = state
+    deliveries = otp.available_deliveries(int(user["id"]))
+    return templates.TemplateResponse(
+        request,
+        "login_otp.html",
+        {
+            "lang": resolve_lang(request),
+            "languages": i18n.available_languages(),
+            "js_i18n": i18n.js_catalog(resolve_lang(request)),
+            "deliveries": deliveries,
+            "error": (None if deliveries else
+                      "No verified delivery channel is available; use a recovery code"),
+            "sent": bool(challenge["code_hash"]),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/login/otp/send")
+async def login_otp_send(request: Request, delivery: str = Form("")):
+    if not settings.otp_auth_enabled:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    state = _otp_challenge(request)
+    if not state:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    _data, challenge, user = state
+    address = client_ip(request)
+    try:
+        otp.issue_code(challenge["id"], int(user["id"]), "login", delivery)
+    except otp.OTPRateLimited:
+        error = "Too many attempts. Wait before requesting another code"
+        status_code = 429
+    except otp.OTPError:
+        error = "Could not send an OTP code. Check the configured delivery channels"
+        status_code = 400
+    else:
+        log_audit(user["username"], "OTP code sent", delivery, ip=address)
+        error = None
+        status_code = 200
+    return templates.TemplateResponse(
+        request,
+        "login_otp.html",
+        {
+            "lang": resolve_lang(request),
+            "languages": i18n.available_languages(),
+            "js_i18n": i18n.js_catalog(resolve_lang(request)),
+            "deliveries": otp.available_deliveries(int(user["id"])),
+            "error": error,
+            "sent": status_code == 200 or bool(challenge["code_hash"]),
+        },
+        status_code=status_code,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@router.post("/login/otp")
+async def login_otp_verify(
+        request: Request, code: str = Form(""), recovery_code: str = Form("")):
+    if not settings.otp_auth_enabled:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    state = _otp_challenge(request)
+    if not state:
+        response = RedirectResponse("/login", status_code=303)
+        _clear_otp_cookie(response)
+        return response
+    data, challenge, user = state
+    address = client_ip(request)
+    if not address:
+        return JSONResponse({"error": "Invalid client address"}, status_code=400)
+    if not challenge["code_hash"] and not recovery_code.strip():
+        return templates.TemplateResponse(
+            request, "login_otp.html",
+            {
+                "lang": resolve_lang(request), "languages": i18n.available_languages(),
+                "js_i18n": i18n.js_catalog(resolve_lang(request)),
+                "deliveries": otp.available_deliveries(int(user["id"])),
+                "error": "Request a code before entering it", "sent": False,
+            },
+            status_code=400, headers={"Cache-Control": "no-store"},
+        )
+
+    recovery_used = False
+    if recovery_code.strip():
+        try:
+            recovery_used = otp.verify_recovery_code(
+                int(user["id"]), recovery_code[:128], address)
+            if recovery_used:
+                result = ("ok" if otp.consume_login_challenge(
+                    challenge["id"], int(user["id"])) else "expired")
+                if result == "ok":
+                    otp.clear_rate_failures(int(user["id"]), address)
+            else:
+                result = otp.record_challenge_failure(
+                    challenge["id"], int(user["id"]), address,
+                    record_rate_failure=False)
+        except otp.OTPRateLimited:
+            result = "locked"
+    else:
+        try:
+            result = otp.verify_code(
+                challenge["id"], int(user["id"]), code[:128], address)
+        except otp.OTPRateLimited:
+            result = "locked"
+
+    if result != "ok":
+        if result in ("locked", "expired"):
+            response = templates.TemplateResponse(
+                request, "login_otp.html",
+                {
+                    "lang": resolve_lang(request), "languages": i18n.available_languages(),
+                    "js_i18n": i18n.js_catalog(resolve_lang(request)),
+                    "deliveries": otp.available_deliveries(int(user["id"])),
+                    "error": "Too many attempts or challenge expired", "sent": False,
+                },
+                status_code=429, headers={"Cache-Control": "no-store"},
+            )
+            _clear_otp_cookie(response)
+            return response
+        status_code = 401
+        log_audit(user["username"], "Failed OTP verification", ip=address)
+        return templates.TemplateResponse(
+            request, "login_otp.html",
+            {
+                "lang": resolve_lang(request), "languages": i18n.available_languages(),
+                "js_i18n": i18n.js_catalog(resolve_lang(request)),
+                "deliveries": otp.available_deliveries(int(user["id"])),
+                "error": "Invalid code",
+                "sent": True,
+            },
+            status_code=status_code, headers={"Cache-Control": "no-store"},
+        )
+
+    if address:
+        from ..loginguard import register_success
+
+        register_success(address)
+    target = _safe_next(str(data.get("next") or "/"))
+    remember = bool(data.get("remember"))
+    response = RedirectResponse(target, status_code=303,
+                                headers={"Cache-Control": "no-store"})
+    set_session_cookie(
+        response, make_session_token(user, remember, otp_verified=True), remember)
+    _clear_otp_cookie(response)
+    log_audit(user["username"], "Signed in with OTP",
+              "Recovery code" if recovery_used else challenge["delivery"], ip=address)
+    return response
+
+
 @router.get("/lang/{code}")
 async def switch_language(request: Request, code: str, next: str = "/"):
     """
-    Переключить язык интерфейса.
+    Switch the interface language.
 
-    Выбор запоминается двумя способами. В базе — чтобы он пережил смену
-    браузера и был свой у каждого администратора. В cookie — чтобы страница
-    входа тоже открывалась на выбранном языке: там пользователя ещё нет.
+    Save the preference in the database so it follows the administrator
+    between browsers, and in a cookie so the sign-in page uses it too.
     """
     lang = i18n.normalize_lang(code)
     user = read_session(request)
@@ -141,10 +371,11 @@ async def switch_language(request: Request, code: str, next: str = "/"):
 
 @router.get("/logout")
 async def logout(request: Request):
-    """Выход: чистим cookie."""
+    """Sign out by clearing the session cookie."""
     user = read_session(request)
     response = RedirectResponse("/login", status_code=303)
     clear_session_cookie(response)
+    _clear_otp_cookie(response)
     if user:
         log_audit(user["username"], "Signed out", ip=client_ip(request))
     return response
@@ -152,11 +383,10 @@ async def logout(request: Request):
 
 def _diagnostics() -> dict[str, object]:
     """
-    Сведения о запущенном экземпляре.
+    Information about the running instance.
 
-    Нужны, чтобы сразу видеть, какая именно копия программы запущена. Типичная
-    путаница: рядом лежат «проект» и «проект — копия», сервер поднят из старой
-    папки и работает с устаревшим кодом.
+    These details identify which copy of the application is running. A common
+    source of confusion is starting the server from an older project folder.
     """
     import platform
     import sys
@@ -166,8 +396,7 @@ def _diagnostics() -> dict[str, object]:
     from ..config import BASE_DIR, settings
     from ..mikrotik import MikroTik
 
-    # Признак того, что модули согласованы между собой: действие обновления
-    # RouterOS требует методов, появившихся в версии 1.1.
+    # RouterOS upgrade actions require methods introduced in version 1.1.
     required = ("update_info", "wait_until_back", "routerboard_info")
     missing = [name for name in required if not hasattr(MikroTik, name)]
 
@@ -178,8 +407,8 @@ def _diagnostics() -> dict[str, object]:
 
     return {
         "version": __version__,
-        # Место на диске самой панели. Кончится - встанет всё: SQLite
-        # перестанет писать, приём журнала замолчит, бэкапы не сохранятся
+        # If the panel's disk fills, SQLite writes, syslog reception, and
+        # backups all stop working.
         "disk": {
             "free": disk.human(space["free"]),
             "total": disk.human(space["total"]),
@@ -209,7 +438,7 @@ def _diagnostics() -> dict[str, object]:
             "targets": settings.latency_targets,
             "ping_gateway": settings.latency_ping_gateway,
             "count": settings.latency_count,
-            # Сколько точек переопределили цели у себя в карточке
+            # Number of devices with custom targets on their detail pages.
             "custom": (
                 query("SELECT COUNT(*) AS c FROM devices WHERE latency_targets <> ''")[0]["c"]
             ),
@@ -218,7 +447,7 @@ def _diagnostics() -> dict[str, object]:
 
 
 def _users_context(request: Request | None = None) -> dict[str, object]:
-    """Данные для раздела «Пользователи»: список, права, объекты области."""
+    """Build the user-list, permissions, and scope data for Access settings."""
     from .. import permissions
     from ..config import settings
 
@@ -246,10 +475,8 @@ def _users_context(request: Request | None = None) -> dict[str, object]:
         "all_devices": query(
             "SELECT id, name, host FROM devices ORDER BY name COLLATE NOCASE"),
         "invites": invites.listing(),
-        # Адрес панели, а не публичный: страница регистрации открывается
-        # только из доверенной сети, и внешний адрес в такой ссылке ведёт
-        # человека не туда. По умолчанию берём тот, по которому смотрят
-        # панель прямо сейчас: он заведомо рабочий
+        # Invitations use the panel address, not the public status URL.
+        # By default, reuse the address currently serving this request.
         "invite_base": settings.panel_base_url or (
             str(request.base_url).rstrip("/") if request is not None else ""),
         "invite_hours": invites.DEFAULT_HOURS,
@@ -257,12 +484,11 @@ def _users_context(request: Request | None = None) -> dict[str, object]:
     }
 
 
-#: Вкладки настроек: ключ, название, подпись под заголовком и право.
+#: Settings tabs: key, label, subtitle, and required permission.
 #:
-#: Раньше это была одна страница на шестьсот строк, где вперемешку лежали
-#: люди с правами, интервалы опроса, справочники и диагностика. Разделы
-#: разные и по сути, и по частоте посещений: в «Доступ» ходят каждую
-#: неделю, в «Систему» раз в полгода.
+#: Settings used to be one long page mixing users, polling intervals,
+#: reference lists, and diagnostics. These sections serve different needs
+#: and are visited at different frequencies.
 SETTINGS_TABS: tuple[dict[str, str], ...] = (
     {"key": "access", "name": "Access", "need": "settings.view",
      "sub": "Who signs in to the panel and what they may do"},
@@ -270,7 +496,7 @@ SETTINGS_TABS: tuple[dict[str, str], ...] = (
      "sub": "How often the panel polls the sites and what it measures"},
     {"key": "operations", "name": "Backups & updates", "need": "settings.view",
      "sub": "Preferred backup formats and controls for sensitive exports"},
-    {"key": "alerts", "name": "Thresholds", "need": "alerts.view",
+     {"key": "alerts", "name": "Notifications", "need": "alerts.view",
      "sub": "Rules and delivery. What is firing right now is on the monitoring page"},
     {"key": "reference", "name": "Reference lists", "need": "settings.view",
      "sub": "The lists the panel uses to recognise hardware and operators"},
@@ -278,9 +504,8 @@ SETTINGS_TABS: tuple[dict[str, str], ...] = (
      "sub": "Demo mode, program details and security advice"},
 )
 
-#: Какие разделы параметров показывать на какой вкладке. Форма шлёт
-#: вместе со значениями названия своих разделов, поэтому чужие поля
-#: она не трогает.
+#: Which preference groups belong on each tab. The form submits its own
+#: group names alongside values, so it does not change unrelated fields.
 TAB_PREFS: dict[str, tuple[str, ...]] = {
     "collect": ("Monitoring", "Latency and loss", "Traffic", "Operators",
                 "Retention"),
@@ -297,15 +522,13 @@ def _tab_allowed(user: dict, tab: dict) -> bool:
 def _render_tab(tab: str, request: Request, user: dict,
                 message: str | None = None, error: str | None = None, **extra):
     """
-    Показать вкладку настроек. Данные собираются только для неё.
+    Render a settings tab, loading only the data it needs.
 
-    Список устройств для областей видимости и разбор прав нужны одной
-    вкладке из пяти, и тянуть их на каждую значит платить за то, чего
-    никто не смотрит.
+    Only the Access tab needs the device-scope lists and permission details;
+    loading them for every tab would do needless work.
 
-    Права здесь не проверяются: этим занимается обработчик адреса.
-    Свой пароль меняет кто угодно, в том числе человек без права
-    видеть настройки, и ответ на смену пароля он получить обязан.
+    The route checks permissions. Any signed-in user may change their own
+    password, even without permission to view the general settings.
     """
     known = {item["key"]: item for item in SETTINGS_TABS}
     current = known.get(tab) or known["access"]
@@ -318,15 +541,28 @@ def _render_tab(tab: str, request: Request, user: dict,
         "message": message,
         "error": error,
     }
+    if current["key"] == "access" and not permissions.has(user, "settings.view"):
+        context["tabs"] = [{"key": "access", "name": "Account security"}]
 
     groups = TAB_PREFS.get(current["key"])
     if groups:
         context["pref_groups"] = prefs.form(groups)
 
     if current["key"] == "access":
-        # Список учётных записей видит только тот, кому положено видеть
-        # настройки: иначе ответ на смену своего пароля показал бы чужие
-        # учётки тому, кто их не видит на самой странице
+        channel_state = otp.user_channels(int(user["id"]))
+        context.update({
+            "otp_channels": channel_state,
+            "otp_recovery_remaining": otp.recovery_codes_remaining(int(user["id"])),
+            "otp_auth_enabled": settings.otp_auth_enabled,
+            "otp_provider_ready": {
+                "email": bool(settings.otp_smtp_host and settings.otp_smtp_from),
+                "telegram": otp.telegram_provider_ready(),
+            },
+            "otp_telegram_enabled": settings.otp_telegram_enabled,
+            "otp_telegram_bot_available": bool(notify.first_telegram_bot_token()),
+            "otp_recovery_codes": [],
+        })
+        # Only users allowed to view settings may see the account list.
         context.update(_users_context(request) if permissions.has(user, "settings.view")
                        else {"users": [], "permission_list": [],
                              "permission_full": permissions.FULL, "presets": {},
@@ -350,8 +586,11 @@ def _render_tab(tab: str, request: Request, user: dict,
         context["diag"] = _diagnostics()
 
     context.update(extra)
-    return render(f"settings/{current['key']}.html", request, user,
-                  active="settings", **context)
+    response = render(f"settings/{current['key']}.html", request, user,
+                      active="settings", **context)
+    if current["key"] == "access":
+        response.headers["Cache-Control"] = "no-store"
+    return response
 
 
 @router.get("/settings")
@@ -377,6 +616,12 @@ async def settings_alerts(request: Request, user=Depends(current_user)):
     return _render_tab("alerts", request, user)
 
 
+@router.get("/settings/access")
+async def settings_access(request: Request, user=Depends(current_user)):
+    """Show the signed-in user's own password and OTP settings."""
+    return _render_tab("access", request, user)
+
+
 @router.get("/settings/{tab}")
 async def settings_tab(request: Request, tab: str,
                        user=Depends(require("settings.view"))):
@@ -387,6 +632,111 @@ async def settings_tab(request: Request, tab: str,
     if not _tab_allowed(user, known[tab]):
         raise Forbidden()
     return _render_tab(tab, request, user)
+
+
+@router.post("/settings/otp/channels")
+async def save_otp_channels(
+        request: Request,
+        email: str = Form(""),
+        telegram_chat_id: str = Form(""),
+        current_password: str = Form(""),
+        user=Depends(current_user)):
+    """Set this account's OTP destinations; changed addresses need reverification."""
+    if authenticate(user["username"], current_password) is None:
+        return _render_tab("access", request, user,
+                           error="The current password is wrong")
+    try:
+        otp.save_channels(int(user["id"]), email, telegram_chat_id)
+    except otp.OTPError as exc:
+        return _render_tab("access", request, user, error=str(exc))
+    log_audit(user["username"], "OTP delivery destinations updated",
+              ip=client_ip(request))
+    return _render_tab("access", request, user,
+                       message="OTP delivery destinations saved; verify each channel")
+
+
+@router.post("/settings/otp/channels/{channel}/send")
+async def send_otp_channel_verification(
+        request: Request, channel: str, user=Depends(current_user)):
+    if channel not in {"email", "telegram"}:
+        raise Forbidden("Unknown OTP channel")
+    channels = otp.user_channels(int(user["id"]))
+    destination = (channels["email"] if channel == "email"
+                   else channels["telegram_chat_id"])
+    verified = channels[f"{channel}_verified"]
+    provider_ready = (
+        bool(settings.otp_smtp_host and settings.otp_smtp_from)
+        if channel == "email" else otp.telegram_provider_ready()
+    )
+    if not destination or verified or not provider_ready:
+        return _render_tab("access", request, user,
+                           error="Set a destination and configure its delivery provider first")
+    purpose = f"verify_{channel}"
+    challenge_id = otp.new_verification_challenge(
+        int(user["id"]), purpose, client_ip(request))
+    try:
+        otp.issue_code(challenge_id, int(user["id"]), purpose, channel)
+    except otp.OTPRateLimited:
+        return _render_tab("access", request, user,
+                           error="Too many attempts. Wait before requesting another code")
+    except otp.OTPError as exc:
+        return _render_tab("access", request, user,
+                           error=(str(exc) if channel == "telegram"
+                                  else "Could not send the verification code"))
+    log_audit(user["username"], "OTP channel verification sent", channel,
+              ip=client_ip(request))
+    return _render_tab("access", request, user,
+                       message=f"Verification code sent to the {channel} destination")
+
+
+@router.post("/settings/otp/channels/{channel}/verify")
+async def verify_otp_channel(
+        request: Request, channel: str, code: str = Form(""),
+        user=Depends(current_user)):
+    if channel not in {"email", "telegram"}:
+        raise Forbidden("Unknown OTP channel")
+    purpose = f"verify_{channel}"
+    challenge = query_one(
+        "SELECT id FROM otp_challenges WHERE user_id=? AND purpose=? "
+        "AND consumed_at IS NULL ORDER BY created_at DESC LIMIT 1",
+        (user["id"], purpose),
+    )
+    try:
+        result = ("expired" if not challenge else otp.verify_code(
+            challenge["id"], int(user["id"]), code[:128], client_ip(request), purpose))
+    except otp.OTPRateLimited:
+        result = "locked"
+    if result != "ok":
+        return _render_tab(
+            "access", request, user,
+            error=("Too many attempts or verification expired"
+                   if result in ("locked", "expired") else "Invalid verification code"),
+        )
+    column = "email_verified" if channel == "email" else "telegram_verified"
+    execute(f"UPDATE otp_user_channels SET {column}=1 WHERE user_id=?", (user["id"],))
+    log_audit(user["username"], "OTP delivery channel verified", channel,
+              ip=client_ip(request))
+    return _render_tab("access", request, user,
+                       message="OTP delivery channel verified")
+
+
+@router.post("/settings/otp/recovery/regenerate")
+async def regenerate_otp_recovery_codes(
+        request: Request, current_password: str = Form(""),
+        user=Depends(current_user)):
+    if authenticate(user["username"], current_password) is None:
+        return _render_tab("access", request, user,
+                           error="The current password is wrong")
+    channels = otp.user_channels(int(user["id"]))
+    if not (channels["email_verified"] or channels["telegram_verified"]):
+        return _render_tab("access", request, user,
+                           error="Verify an OTP delivery channel first")
+    codes = otp.generate_recovery_codes(int(user["id"]))
+    log_audit(user["username"], "OTP recovery codes regenerated",
+              ip=client_ip(request))
+    return _render_tab("access", request, user,
+                       message="Save these recovery codes now; they will not be shown again",
+                       otp_recovery_codes=codes)
 
 
 @router.post("/settings/password")

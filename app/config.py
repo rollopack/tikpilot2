@@ -29,6 +29,14 @@ def _int_env(name: str, default: int) -> int:
         return default
 
 
+def _float_env(name: str, default: float) -> float:
+    """Read a bounded-runtime floating-point environment setting."""
+    try:
+        return float(os.getenv(name, "") or default)
+    except ValueError:
+        return default
+
+
 class Settings:
     """Набор настроек приложения (создаётся один раз при импорте)."""
 
@@ -311,6 +319,27 @@ class Settings:
         # Длина первой паузы в секундах. Каждое следующее превышение
         # удваивает её, но не больше часа.
         self.login_block_seconds: int = _int_env("LOGIN_BLOCK_SECONDS", 60)
+
+        # --- Conditional sign-in OTP -----------------------------------------
+        # Disabled by default to preserve the access policy of existing
+        # installations until an administrator has configured delivery.
+        self.otp_auth_enabled: bool = os.getenv(
+            "OTP_AUTH_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
+        self.otp_code_ttl_seconds: int = max(
+            60, min(1800, _int_env("OTP_CODE_TTL_SECONDS", 300)))
+        self.otp_delivery_timeout: float = max(
+            2.0, min(30.0, _float_env("OTP_DELIVERY_TIMEOUT", 10.0)))
+        self.otp_smtp_host: str = os.getenv("OTP_SMTP_HOST", "").strip()
+        self.otp_smtp_port: int = max(1, min(65535, _int_env("OTP_SMTP_PORT", 587)))
+        self.otp_smtp_security: str = (
+            os.getenv("OTP_SMTP_SECURITY", "starttls").strip().lower())
+        if self.otp_smtp_security not in {"starttls", "ssl"}:
+            self.otp_smtp_security = "starttls"
+        self.otp_smtp_username: str = os.getenv("OTP_SMTP_USERNAME", "")
+        self.otp_smtp_password: str = os.getenv("OTP_SMTP_PASSWORD", "")
+        self.otp_smtp_from: str = os.getenv("OTP_SMTP_FROM", "").strip()
+        self.otp_telegram_enabled: bool = os.getenv(
+            "OTP_TELEGRAM_ENABLED", "0").strip().lower() in ("1", "true", "yes", "on")
 
         # Ставить ли на cookie флаг Secure (включите при работе за HTTPS)
         self.cookie_secure: bool = os.getenv("COOKIE_SECURE", "0") in ("1", "true", "yes")

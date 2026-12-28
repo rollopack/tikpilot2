@@ -655,7 +655,7 @@ html[data-theme="dark"] .btn.danger:hover {
 /* Field labels use regular weight and full size so they read as page text,
    not as small technical annotations. */
 label { display: block; font-size: 13px; color: var(--muted); margin-bottom: 5px; font-weight: 400; }
-input[type=text], input[type=password], input[type=number], input[type=search],
+input[type=text], input[type=email], input[type=password], input[type=number], input[type=search],
 input[type=file], select, textarea {
     width: 100%; padding: 8px 10px;
     border-radius: var(--radius);
@@ -671,6 +671,62 @@ textarea { min-height: 110px; resize: vertical; font-family: Consolas, Menlo, mo
 .field .hint, .hint { color: var(--muted); font-size: 12.5px; margin-top: 4px; font-weight: 400; }
 .check { display: flex; align-items: center; gap: 7px; }
 .check input { width: 14px; height: 14px; accent-color: var(--accent); }
+
+/* Keep OTP destinations, their verification state, and next steps grouped. */
+.otp-intro { margin: 0 0 14px; }
+.otp-channel-grid { gap: 14px; }
+.otp-channel-card {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel-2);
+}
+.otp-channel-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+.otp-channel-heading h3, .otp-verification-card h3 {
+    margin: 0;
+    font-size: 14px;
+}
+.otp-channel-card .field { margin: 0; }
+.otp-provider-note { margin: 8px 0 0; }
+.otp-save-row {
+    display: grid;
+    grid-template-columns: minmax(220px, 1fr) auto;
+    align-items: end;
+    gap: 12px;
+    margin-top: 14px;
+}
+.otp-save-row .field { margin: 0; }
+.otp-save-row .btn { min-height: 36px; }
+.otp-verification-section {
+    border-top: 1px solid var(--border);
+    margin-top: 14px;
+    padding-top: 12px;
+}
+.otp-verification-section h4 {
+    margin: 0 0 10px;
+    font-size: 13px;
+}
+.otp-telegram-start-note { margin: 0 0 10px; }
+.otp-telegram-start-note p { margin: 4px 0 0; }
+.otp-verify-form {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: end;
+    gap: 10px;
+    margin-top: 12px;
+}
+.otp-verify-form .field { margin: 0; }
+@media (max-width: 640px) {
+    .otp-save-row, .otp-verify-form { grid-template-columns: 1fr; }
+    .otp-save-row .btn, .otp-verify-form .btn { width: 100%; }
+}
 .check label { margin: 0; color: var(--text); font-weight: 400; font-size: 13.5px; }
 
 .filters {

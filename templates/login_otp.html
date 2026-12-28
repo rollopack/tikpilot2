@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="{{ lang }}" data-theme="light">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ _("Two-step sign-in") }} · Tikpilot²</title>
+    <link rel="stylesheet" href="/static/app.css">
+    <link rel="icon" type="image/x-icon" href="/static/favicon.ico" sizes="any">
+    <link rel="icon" type="image/png" href="/static/icon-192.png" sizes="192x192">
+</head>
+<body>
+<div class="login-page">
+    <div class="login-card">
+        <div class="head">
+            <img class="mark" src="/static/icon-192.png" alt="Tikpilot²" width="60" height="60">
+            <h1>{{ _("Two-step sign-in") }}</h1>
+            <div class="sub">{{ _("Choose where to receive your one-time code.") }}</div>
+        </div>
+        <div class="body">
+            {% if error %}<div class="alert error">{{ error | t }}</div>{% endif %}
+            <form method="post" action="/login/otp/send">
+                <div class="field">
+                    <label for="delivery">{{ _("Delivery channel") }}</label>
+                    <select id="delivery" name="delivery" required>
+                        {% for channel in deliveries %}
+                        <option value="{{ channel }}">
+                            {% if channel == "both" %}{{ _("Email and Telegram") }}
+                            {% elif channel == "email" %}{{ _("Email") }}
+                            {% else %}{{ _("Telegram") }}{% endif %}
+                        </option>
+                        {% endfor %}
+                    </select>
+                </div>
+                <button class="btn primary" type="submit" style="width:100%">
+                    {{ _("Send sign-in code") }}
+                </button>
+                <div class="hint">{{ _("Sending a new code invalidates the previous code.") }}</div>
+            </form>
+
+            {% if sent %}
+            <form method="post" action="/login/otp" style="margin-top:20px">
+                <div class="field">
+                    <label for="otp-code">{{ _("Six-digit code") }}</label>
+                    <input type="text" id="otp-code" name="code" inputmode="numeric"
+                           autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6"
+                           autofocus>
+                </div>
+                <button class="btn primary" type="submit" style="width:100%">
+                    {{ _("Verify and sign in") }}
+                </button>
+            </form>
+            {% endif %}
+
+            <details style="margin-top:16px">
+                <summary>{{ _("Use a recovery code") }}</summary>
+                <form method="post" action="/login/otp" style="margin-top:10px">
+                    <div class="field">
+                        <label for="recovery-code">{{ _("One-time recovery code") }}</label>
+                        <input type="text" id="recovery-code" name="recovery_code"
+                               autocomplete="off" maxlength="32">
+                    </div>
+                    <button class="btn" type="submit" style="width:100%">
+                        {{ _("Verify recovery code") }}
+                    </button>
+                </form>
+            </details>
+            <div class="lang-switch login">
+                {% for code, name in languages %}
+                    {% if code == lang %}<span class="lang current">{{ name }}</span>
+                    {% else %}<a class="lang" href="/lang/{{ code }}?next=/login/otp">{{ name }}</a>{% endif %}
+                {% endfor %}
+            </div>
+        </div>
+    </div>
+</div>
+{% include "partials/validation_js.html" %}
+</body>
+</html>

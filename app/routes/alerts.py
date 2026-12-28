@@ -19,7 +19,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 
-from .. import alerts, i18n, notify, permissions
+from .. import alerts, i18n, notify, otp, permissions
 from ..config import settings
 from ..auth import Forbidden, client_ip, current_user
 from ..database import log_audit, query, query_one
@@ -110,10 +110,13 @@ async def save_channel(request: Request, user=Depends(current_user)):
         raise Forbidden()
 
     data = await request.json()
+    previous_bot = notify.telegram_bot_fingerprint()
     try:
         channel_id = notify.save_channel(data)
     except ValueError as exc:
         return JSONResponse({"error": str(exc)}, status_code=400)
+    if previous_bot != notify.telegram_bot_fingerprint():
+        otp.invalidate_telegram_verifications()
 
     # В журнал идёт вид канала и адрес, но никогда не токен
     log_audit(user["username"], "Notification channel saved",
@@ -132,7 +135,10 @@ async def delete_channel(request: Request, channel_id: int, user=Depends(current
     if row is None:
         return JSONResponse({"error": "Notification channel not found"}, status_code=404)
 
+    previous_bot = notify.telegram_bot_fingerprint()
     notify.delete_channel(channel_id)
+    if previous_bot != notify.telegram_bot_fingerprint():
+        otp.invalidate_telegram_verifications()
     log_audit(user["username"], "Notification channel deleted", str(row["kind"]),
               str(row["address"]), client_ip(request))
     return {"ok": True}

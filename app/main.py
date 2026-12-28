@@ -155,7 +155,17 @@ async def restrict_to_admin_networks(request: Request, call_next):
     if settings.admin_networks and not is_public_path(request.url.path):
         peer = request.client.host if request.client else ""
         forwarded = request.headers.getlist("x-forwarded-for")
-        if not allowed(peer, forwarded, settings.admin_networks, settings.trusted_proxies):
+        network_allowed = allowed(
+            peer, forwarded, settings.admin_networks, settings.trusted_proxies)
+        # In conditional-OTP mode, browser routes must reach the sign-in
+        # flow from outside trusted networks. Machine credentials and
+        # invitations retain their existing network boundary.
+        keep_network_boundary = (
+            request.url.path == "/src/public-api.php"
+            or request.url.path.startswith("/invite/")
+        )
+        if (not network_allowed
+                and not (settings.otp_auth_enabled and not keep_network_boundary)):
             log.warning("Blocked panel access from an untrusted address: %s %s",
                         peer, request.url.path)
             # The visitor already knows their own address. Explain that the
