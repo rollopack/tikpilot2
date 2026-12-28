@@ -1,7 +1,5 @@
 # Tikpilot²
 
-**English** · [Italiano](README.it.md)
-
 [![tests](https://github.com/rollopack/tikpilot2/actions/workflows/tests.yml/badge.svg)](https://github.com/rollopack/tikpilot2/actions/workflows/tests.yml)
 [![license: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 [![python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
@@ -135,5 +133,6 @@ non-critical device first.
 
 Report bugs and feature requests through
 [GitHub Issues](https://github.com/rollopack/tikpilot2/issues). Send security
-reports according to [SECURITY.md](SECURITY.md), not through a public issue.
-See the [development guide](docs/development.md) for testing instructions.
+reports according to the [security policy](docs/SECURITY.md), not through a
+public issue. See the [development guide](docs/development.md) for testing
+instructions.
