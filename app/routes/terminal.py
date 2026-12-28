@@ -106,8 +106,9 @@ async def terminal_socket(socket: WebSocket, device_id: int):
     # 1. Тот же круг доверенных сетей, что и у страниц
     peer = socket.client.host if socket.client else ""
     forwarded = socket.headers.getlist("x-forwarded-for")
-    if settings.admin_networks and not allowed(
-            peer, forwarded, settings.admin_networks, settings.trusted_proxies):
+    if (settings.admin_networks and not allowed(
+            peer, forwarded, settings.admin_networks, settings.trusted_proxies)
+            and not settings.otp_auth_enabled):
         log.warning("Untrusted terminal connection from %s", peer)
         return await fail("The panel is only accessible from a trusted network.")
 

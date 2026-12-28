@@ -1,9 +1,8 @@
-"""
-Аутентификация администраторов и работа с сессиями.
+"""Administrator authentication and session handling.
 
-Сессия — подписанная cookie (itsdangerous), внутри лежит id пользователя
-и его имя. Отдельная таблица сессий не нужна: подпись невозможно подделать
-без SECRET_KEY, а срок жизни проверяется по метке времени.
+A session is a signed cookie (itsdangerous) containing the user's ID and
+name. No session table is needed: the signature cannot be forged without
+SECRET_KEY, and the lifetime is checked against its timestamp.
 """
 
 from __future__ import annotations
@@ -22,9 +21,9 @@ from .database import execute_changes, query_one
 _serializer = URLSafeTimedSerializer(settings.secret_key, salt="tikpilot-session")
 
 
-# ------------------------------------------------------------------ проверки
+# ------------------------------------------------------------------- checks
 def authenticate(username: str, password: str) -> dict[str, Any] | None:
-    """Проверить пару логин/пароль. Возвращает данные пользователя либо None."""
+    """Verify a username/password pair and return the user, or None."""
     row = query_one(
         "SELECT id, username, password_hash, is_active FROM users WHERE username = ?",
         (username.strip(),),
@@ -37,52 +36,54 @@ def authenticate(username: str, password: str) -> dict[str, Any] | None:
 
 
 def session_epoch(user_id: int) -> int:
-    """Текущее поколение сессий пользователя."""
+    """Return the user's current session generation."""
     row = query_one("SELECT session_epoch FROM users WHERE id = ?", (user_id,))
     return int(row["session_epoch"] or 0) if row else 0
 
 
 def end_sessions(user_id: int) -> None:
     """
-    Завершить все входы пользователя, кроме будущих.
+    End all existing user sessions but allow future sessions.
 
-    Сессия это подписанная cookie: сервер её не хранит и отозвать поштучно
-    не может. Поэтому у каждого есть номер поколения, он лежит внутри
-    cookie и сверяется на каждом запросе. Сдвинули номер — все выданные
-    ранее cookie разом перестали подходить.
+    Sessions are signed cookies: the server does not store them and cannot
+    revoke them individually. Each user therefore has a generation number
+    stored in the cookie and checked on every request. Incrementing it
+    invalidates all previously issued cookies at once.
 
-    Зовётся при смене пароля. Смена пароля, после которой чужой вход
-    продолжает работать, защищает ровно ни от чего.
+    Called when a password changes. A password change that leaves another
+    person's session active offers no protection.
     """
     execute_changes(
         "UPDATE users SET session_epoch = COALESCE(session_epoch, 0) + 1 WHERE id = ?",
         (user_id,))
 
 
-def make_session_token(user: dict[str, Any], remember: bool = False) -> str:
+def make_session_token(user: dict[str, Any], remember: bool = False,
+                       otp_verified: bool = False) -> str:
     """
-    Сформировать значение сессионной cookie.
+    Create the session-cookie value.
 
-    Признак «запомнить» лежит внутри подписанного значения, а не отдельной
-    cookie: иначе его хватило бы стереть в браузере, чтобы получить сессию
-    другой длины, а подписанное значение подделать нельзя.
+    The remember flag is inside the signed value rather than a separate
+    cookie; otherwise deleting it in the browser could change the session
+    lifetime, while the signed value itself cannot be forged.
     """
     return _serializer.dumps({
         "uid": user["id"],
         "username": user["username"],
         "epoch": session_epoch(user["id"]),
         "remember": bool(remember),
+        "otp": bool(otp_verified),
     })
 
 
 def read_session(request: Request) -> dict[str, Any] | None:
-    """Прочитать и проверить сессию из cookie запроса."""
+    """Read and validate the session in the request cookie."""
     raw = request.cookies.get(settings.session_cookie)
     if not raw:
         return None
     try:
-        # Читаем по длинной мерке, а решаем по той, что записана в самой
-        # cookie: обычная сессия живёт часы, отмеченная «запомнить» - недели
+        # Load using the longer lifetime, then apply the one recorded in the
+        # cookie: regular sessions last hours, remembered sessions last weeks.
         data, issued = _serializer.loads(
             raw, max_age=settings.session_remember_age, return_timestamp=True)
     except (BadSignature, SignatureExpired):
@@ -92,27 +93,32 @@ def read_session(request: Request) -> dict[str, Any] | None:
              else settings.session_max_age)
     if (datetime.now(timezone.utc) - issued).total_seconds() > limit:
         return None
-    # Убеждаемся, что пользователь всё ещё существует и не заблокирован
+    # Confirm the user still exists and is active.
     row = query_one(
         "SELECT id, username, is_active, session_epoch FROM users WHERE id = ?",
         (data.get("uid"),))
     if row is None or not row["is_active"]:
         return None
 
-    # Поколение сессий. Старые cookie, выписанные до смены пароля,
-    # сюда не проходят: у них внутри прежний номер
+    # Reject cookies issued before the user's password change.
     if int(data.get("epoch", 0)) != int(row["session_epoch"] or 0):
         return None
 
-    # Права читаются на каждый запрос намеренно. Класть их в cookie нельзя:
-    # тогда отнятое право продолжало бы действовать до конца сессии.
+    # A password-only cookie remains valid on a trusted network, but cannot
+    # be carried to an untrusted network after conditional OTP is enabled.
+    if settings.otp_auth_enabled and not is_trusted_client(request):
+        if not data.get("otp"):
+            return None
+
+    # Load permissions on every request. Storing them in the cookie would
+    # leave revoked permissions active until that session expired.
     from .permissions import load
 
     return {"id": row["id"], "username": row["username"], **load(row["id"])}
 
 
 def set_session_cookie(response, token: str, remember: bool = False) -> None:
-    """Проставить сессионную cookie на ответ."""
+    """Set the session cookie on a response."""
     response.set_cookie(
         settings.session_cookie,
         token,
@@ -126,16 +132,16 @@ def set_session_cookie(response, token: str, remember: bool = False) -> None:
 
 
 def clear_session_cookie(response) -> None:
-    """Удалить сессионную cookie (выход из системы)."""
+    """Delete the session cookie (sign out)."""
     response.delete_cookie(settings.session_cookie, path="/")
 
 
-# --------------------------------------------------------------- зависимости
+# --------------------------------------------------------------- dependencies
 def current_user(request: Request) -> dict[str, Any]:
     """
-    FastAPI-зависимость: требует авторизации.
+    FastAPI dependency that requires authentication.
 
-    Для обычных запросов — редирект на /login, для HTMX/API — код 401.
+    Regular requests are redirected to /login; HTMX/API requests get 401.
     """
     user = read_session(request)
     if user is None:
@@ -149,7 +155,7 @@ def current_user(request: Request) -> dict[str, Any]:
 
 
 class RedirectException(Exception):
-    """Внутреннее исключение — перехватывается обработчиком в main.py."""
+    """Internal exception handled by main.py."""
 
     def __init__(self, url: str) -> None:
         self.url = url
@@ -157,7 +163,7 @@ class RedirectException(Exception):
 
 
 async def redirect_exception_handler(_request: Request, exc: RedirectException):
-    """Превращает RedirectException в обычный HTTP-редирект."""
+    """Convert RedirectException into an HTTP redirect."""
     return RedirectResponse(exc.url, status_code=status.HTTP_303_SEE_OTHER)
 
 
@@ -168,8 +174,19 @@ def client_ip(request: Request) -> str:
     return request_client_ip(request, settings.trusted_proxies)
 
 
+def is_trusted_client(request: Request) -> bool:
+    """Return whether the resolved client IP belongs to a configured network."""
+    if not settings.admin_networks:
+        return False
+    from .netguard import allowed
+
+    peer = request.client.host if request.client else ""
+    return allowed(peer, request.headers.getlist("x-forwarded-for"),
+                   settings.admin_networks, settings.trusted_proxies)
+
+
 class Forbidden(Exception):
-    """Не хватает прав. Перехватывается обработчиком в main.py."""
+    """The caller lacks permission; handled by main.py."""
 
     def __init__(self, detail: str = "Not enough rights") -> None:
         self.detail = detail
@@ -178,13 +195,13 @@ class Forbidden(Exception):
 
 def require(permission: str):
     """
-    Зависимость FastAPI: пускать только с указанным правом.
+    FastAPI dependency that allows access only with the named permission.
 
-    Использование:  user=Depends(require("backups.download"))
+    Usage: user=Depends(require("backups.download"))
 
-    Проверка именно на сервере. Спрятанная в шаблоне кнопка это удобство,
-    а не защита: адрес страницы можно набрать руками, а запрос отправить
-    curl-ом.
+    Enforce permission on the server. Hiding a template button is only a
+    convenience, not protection: a caller can type the URL or send a request
+    with curl.
     """
     from .permissions import has
 

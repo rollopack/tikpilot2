@@ -48,3 +48,15 @@ services:
       JOB_RETENTION_DAYS: ${JOB_RETENTION_DAYS:-90}
       # Set to 1 when running behind an HTTPS proxy.
       COOKIE_SECURE: ${COOKIE_SECURE:-0}
+      # Conditional browser MFA is opt-in; keep disabled until channels have
+      # been verified for all users who need remote access.
+      OTP_AUTH_ENABLED: ${OTP_AUTH_ENABLED:-0}
+      OTP_CODE_TTL_SECONDS: ${OTP_CODE_TTL_SECONDS:-300}
+      OTP_DELIVERY_TIMEOUT: ${OTP_DELIVERY_TIMEOUT:-10}
+      OTP_SMTP_HOST: ${OTP_SMTP_HOST:-}
+      OTP_SMTP_PORT: ${OTP_SMTP_PORT:-587}
+      OTP_SMTP_SECURITY: ${OTP_SMTP_SECURITY:-starttls}
+      OTP_SMTP_USERNAME: ${OTP_SMTP_USERNAME:-}
+      OTP_SMTP_PASSWORD: ${OTP_SMTP_PASSWORD:-}
+      OTP_SMTP_FROM: ${OTP_SMTP_FROM:-}
+      OTP_TELEGRAM_ENABLED: ${OTP_TELEGRAM_ENABLED:-0}

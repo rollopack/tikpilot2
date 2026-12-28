@@ -120,6 +120,52 @@ CREATE TABLE IF NOT EXISTS users (
     session_epoch INTEGER NOT NULL DEFAULT 0
 );
 
+-- Per-user OTP destinations. Contact details are not credentials; only
+-- verified destinations can receive login codes.
+CREATE TABLE IF NOT EXISTS otp_user_channels (
+    user_id           INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    email             TEXT NOT NULL DEFAULT '',
+    email_verified    INTEGER NOT NULL DEFAULT 0,
+    telegram_chat_id  TEXT NOT NULL DEFAULT '',
+    telegram_verified INTEGER NOT NULL DEFAULT 0
+);
+
+-- A challenge row stores only a keyed verifier of the six-digit OTP.
+CREATE TABLE IF NOT EXISTS otp_challenges (
+    id           TEXT PRIMARY KEY,
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose      TEXT NOT NULL,
+    code_hash    TEXT NOT NULL DEFAULT '',
+    attempts     INTEGER NOT NULL DEFAULT 0,
+    created_at   TEXT NOT NULL,
+    expires_at   TEXT NOT NULL,
+    consumed_at  TEXT,
+    delivery     TEXT NOT NULL DEFAULT '',
+    last_sent_at TEXT NOT NULL DEFAULT '',
+    client_ip    TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_otp_challenges_user_purpose
+    ON otp_challenges(user_id, purpose, consumed_at);
+
+CREATE TABLE IF NOT EXISTS otp_recovery_codes (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    code_hash   TEXT NOT NULL UNIQUE,
+    created_at  TEXT NOT NULL,
+    consumed_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_otp_recovery_user
+    ON otp_recovery_codes(user_id, consumed_at);
+
+CREATE TABLE IF NOT EXISTS otp_rate_limits (
+    scope         TEXT NOT NULL,
+    subject_hash  TEXT NOT NULL,
+    failures      INTEGER NOT NULL DEFAULT 0,
+    window_started TEXT NOT NULL,
+    blocked_until TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY(scope, subject_hash)
+);
+
 -- Настройки хаба WireGuard. Сами линки живут на роутере: он источник
 -- правды. Здесь только то, чего роутер о себе не знает — какой интерфейс
 -- считать хабом, по какому адресу он доступен снаружи и какие его LAN

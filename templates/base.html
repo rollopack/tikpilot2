@@ -208,6 +208,12 @@
             <svg viewBox="0 0 24 24"><use href="#i-settings"/></svg><span class="label">{{ _('Settings') }}</span>
             <span class="count quiet">{{ user.username }}</span>
         </a>
+        {% else %}
+        <a class="nav-link {% if active == 'settings' %}active{% endif %}"
+           href="/settings/access" title="{{ _('Account security') }}">
+            <svg viewBox="0 0 24 24"><use href="#i-settings"/></svg>
+            <span class="label">{{ _('Account security') }}</span>
+        </a>
         {% endif %}
         {# Theme and sign-out are icons in the top bar, which is also available
            on phones. The language selector stays here because that bar is

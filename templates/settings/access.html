@@ -1,17 +1,6 @@
 {% extends "settings/layout.html" %}
 {% block tab_body %}
 {# People and permissions are frequently used, so this tab comes first. #}
-{% if can("users.manage") %}
-<div class="panel">
-    <h2>{{ _("Machine API credentials") }}</h2>
-    <div class="panel-body">
-        <p>{{ _("Create and revoke scoped WireGuard peer-client tokens.") }}</p>
-        <a class="btn" href="/settings/wireguard-api-tokens">
-            {{ _("Manage WireGuard API tokens") }}
-        </a>
-    </div>
-</div>
-{% endif %}
 <div class="grid cols-2">
     <!-- ------------------------------------------------------ change password -->
     <div class="panel">
@@ -35,9 +24,9 @@
         </div>
     </div>
 
-    <!-- ------------------------------------------------- new administrator -->
+    <!-- -------------------------------------------------------- new user -->
     <div class="panel">
-        <h2>New administrator</h2>
+        <h2>{{ _("New user") }}</h2>
         <div class="panel-body">
         <form method="post" action="/settings/users">
             <div class="field">
@@ -58,6 +47,155 @@
     </div>
 </div>
 
+<div class="panel">
+    <h2>{{ _("OTP delivery channels") }}</h2>
+    <div class="panel-body">
+        {% if otp_auth_enabled %}
+        <p class="alert ok">{{ _("Conditional OTP sign-in is enabled for untrusted networks.") }}</p>
+        {% else %}
+        <p class="hint">{{ _("OTP sign-in is not enabled yet. Configure and verify a channel for every account before setting OTP_AUTH_ENABLED=1.") }}</p>
+        {% endif %}
+        <p class="hint otp-intro">
+            {{ _("Only verified channels can receive sign-in codes. You choose among your verified channels on each untrusted sign-in.") }}
+        </p>
+        <form id="otp-channels-save" method="post" action="/settings/otp/channels"></form>
+        <div class="grid cols-2 otp-channel-grid">
+            <section class="otp-channel-card">
+                <div class="otp-channel-heading">
+                    <h3>{{ _("Email") }}</h3>
+                    {% if otp_channels.email_verified %}
+                    <span class="badge ok">{{ _("Verified") }}</span>
+                    {% elif otp_channels.email %}
+                    <span class="badge pending">{{ _("Not verified") }}</span>
+                    {% else %}
+                    <span class="badge unknown">{{ _("Not configured") }}</span>
+                    {% endif %}
+                </div>
+                <div class="field">
+                    <label for="otp-email">{{ _("Email address") }}</label>
+                    <input type="email" id="otp-email" name="email" form="otp-channels-save"
+                           maxlength="254" value="{{ otp_channels.email }}" autocomplete="email">
+                </div>
+                {% if not otp_provider_ready.email %}
+                <p class="hint otp-provider-note">{{ _("SMTP delivery is not configured on the server.") }}</p>
+                {% endif %}
+                {% if otp_channels.email and not otp_channels.email_verified and otp_provider_ready.email %}
+                <div class="otp-verification-section">
+                    <h4>{{ _("Verify this destination") }}</h4>
+                    <form method="post" action="/settings/otp/channels/email/send">
+                        <button class="btn" type="submit">{{ _("Send %(p0)s verification code", p0=_("email")) }}</button>
+                    </form>
+                    <form method="post" action="/settings/otp/channels/email/verify"
+                          class="otp-verify-form">
+                        <div class="field">
+                            <label for="otp-verify-email">{{ _("Verification code") }}</label>
+                            <input type="text" id="otp-verify-email" name="code"
+                                   inputmode="numeric" autocomplete="one-time-code"
+                                   pattern="[0-9]{6}" maxlength="6" required>
+                        </div>
+                        <button class="btn" type="submit">{{ _("Verify channel") }}</button>
+                    </form>
+                </div>
+                {% endif %}
+            </section>
+            <section class="otp-channel-card">
+                <div class="otp-channel-heading">
+                    <h3>{{ _("Telegram") }}</h3>
+                    {% if otp_channels.telegram_verified %}
+                    <span class="badge ok">{{ _("Verified") }}</span>
+                    {% elif otp_channels.telegram_chat_id %}
+                    <span class="badge pending">{{ _("Not verified") }}</span>
+                    {% else %}
+                    <span class="badge unknown">{{ _("Not configured") }}</span>
+                    {% endif %}
+                </div>
+                <div class="field">
+                    <label for="otp-telegram">{{ _("Telegram chat ID") }}</label>
+                    <input type="text" id="otp-telegram" name="telegram_chat_id"
+                           form="otp-channels-save" maxlength="128"
+                           value="{{ otp_channels.telegram_chat_id }}" autocomplete="off">
+                </div>
+                {% if not otp_telegram_enabled %}
+                <p class="hint otp-provider-note">{{ _("Telegram OTP is disabled by server configuration.") }}</p>
+                {% elif not otp_telegram_bot_available %}
+                <p class="hint otp-provider-note">{{ _("Configure a Telegram bot in Settings → Notifications to use Telegram OTP.") }}</p>
+                {% endif %}
+                {% if otp_channels.telegram_chat_id and not otp_channels.telegram_verified and otp_provider_ready.telegram %}
+                <div class="otp-verification-section">
+                    <h4>{{ _("Verify this destination") }}</h4>
+                    <div class="alert info otp-telegram-start-note" role="note">
+                        <strong>{{ _("Start the Telegram bot first") }}</strong>
+                        <p>{{ _("Open the notification bot in Telegram and tap Start. Bots cannot begin private chats; starting the chat lets this bot send OTP codes to you.") }}</p>
+                    </div>
+                    <form method="post" action="/settings/otp/channels/telegram/send">
+                        <button class="btn" type="submit">{{ _("Send %(p0)s verification code", p0=_("Telegram")) }}</button>
+                    </form>
+                    <form method="post" action="/settings/otp/channels/telegram/verify"
+                          class="otp-verify-form">
+                        <div class="field">
+                            <label for="otp-verify-telegram">{{ _("Verification code") }}</label>
+                            <input type="text" id="otp-verify-telegram" name="code"
+                                   inputmode="numeric" autocomplete="one-time-code"
+                                   pattern="[0-9]{6}" maxlength="6" required>
+                        </div>
+                        <button class="btn" type="submit">{{ _("Verify channel") }}</button>
+                    </form>
+                </div>
+                {% endif %}
+            </section>
+        </div>
+        <div class="otp-save-row">
+            <div class="field">
+                <label for="otp-current-password">{{ _("Current password to save changes") }}</label>
+                <input type="password" id="otp-current-password" name="current_password"
+                       form="otp-channels-save" required autocomplete="current-password">
+            </div>
+            <button class="btn primary" type="submit" form="otp-channels-save">
+                {{ _("Save delivery channels") }}
+            </button>
+        </div>
+    </div>
+</div>
+
+<div class="panel">
+    <h2>{{ _("One-time recovery codes") }}</h2>
+    <div class="panel-body">
+        <p>{{ _("Unused recovery codes: %(p0)s", p0=otp_recovery_remaining) }}</p>
+        {% if otp_recovery_codes %}
+        <div class="alert warning">
+            <strong>{{ _("Save these codes now. They will not be shown again.") }}</strong>
+            <ul>{% for code in otp_recovery_codes %}<li><code>{{ code }}</code></li>{% endfor %}</ul>
+        </div>
+        {% endif %}
+        <form method="post" action="/settings/otp/recovery/regenerate" class="btn-row">
+            <label for="otp-recovery-password">{{ _("Current password") }}</label>
+            <input type="password" id="otp-recovery-password" name="current_password"
+                   required autocomplete="current-password">
+            {% if otp_recovery_remaining %}
+            <button class="btn" type="submit">{{ _("Replace recovery codes") }}</button>
+            {% else %}
+            <button class="btn" type="submit">{{ _("Generate recovery codes") }}</button>
+            {% endif %}
+        </form>
+        {% if otp_recovery_remaining %}
+        <div class="hint">{{ _("Each recovery code works once. Generating a new set invalidates all previous codes.") }}</div>
+        {% else %}
+        <div class="hint">{{ _("Recovery codes are optional. Generate them only if you want a backup sign-in method.") }}</div>
+        {% endif %}
+    </div>
+</div>
+
+{% if can("users.manage") %}
+<div class="panel">
+    <h2>{{ _("Machine API credentials") }}</h2>
+    <div class="panel-body">
+        <p>{{ _("Create and revoke scoped WireGuard peer-client tokens.") }}</p>
+        <a class="btn" href="/settings/wireguard-api-tokens">
+            {{ _("Manage WireGuard API tokens") }}
+        </a>
+    </div>
+</div>
+{% endif %}
 <!-- ---------------------------------------------------------- invitations -->
 {% if can("users.manage") %}
 <div class="panel" data-fold="invites">
@@ -176,6 +314,7 @@
 </script>
 {% endif %}
 
+{% if can("settings.view") %}
 <div class="panel">
         <h2>{{ _("Accounts") }}
         <span class="h2-extra muted">{{ _("permissions are granted one capability at a time") }}</span>
@@ -338,4 +477,5 @@
         {% endfor %}
     </div>
 </div>
+{% endif %}
 {% endblock %}

@@ -48,6 +48,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import logging
 import urllib.error
@@ -137,7 +139,52 @@ def delete_channel(channel_id: int) -> None:
     execute_changes("DELETE FROM notify_channels WHERE id = ?", (channel_id,))
 
 
+def first_telegram_bot_token() -> str:
+    """Return the token from the first configured Telegram notification channel."""
+    row = query_one(
+        "SELECT secret_enc FROM notify_channels "
+        "WHERE kind='telegram' AND secret_enc<>'' ORDER BY id LIMIT 1")
+    return decrypt(str(row["secret_enc"])) if row and row["secret_enc"] else ""
+
+
+def telegram_bot_fingerprint() -> str:
+    """Return a keyed identifier for the selected bot without exposing its token."""
+    token = first_telegram_bot_token()
+    if not token:
+        return ""
+    key = settings.secret_key.encode("utf-8")
+    return hmac.new(key, f"tikpilot:telegram-bot:{token}".encode("utf-8"),
+                    hashlib.sha256).hexdigest()
+
+
 # ------------------------------------------------------------------ отправка
+def _send_message(token: str, chat_id: str, text: str, timeout: float) -> bytes:
+    if not token:
+        raise ValueError("Telegram bot is not configured")
+    request = urllib.request.Request(
+        f"{TELEGRAM_API}/bot{token}/sendMessage",
+        data=json.dumps({
+            "chat_id": chat_id,
+            "text": text,
+            "disable_web_page_preview": True,
+        }).encode("utf-8"),
+        method="POST",
+        headers={"Content-Type": "application/json", "User-Agent": "tikpilot"},
+    )
+    with urllib.request.urlopen(request, timeout=timeout) as answer:  # noqa: S310
+        return answer.read()
+
+
+def send_to_chat(chat_id: str, text: str, timeout: float = TIMEOUT) -> None:
+    """Send a message through the first configured notification bot."""
+    token = first_telegram_bot_token()
+    if not token:
+        raise ValueError("Telegram bot is not configured")
+    result = json.loads(_send_message(token, chat_id, text, timeout).decode("utf-8"))
+    if not isinstance(result, dict) or not result.get("ok"):
+        raise ValueError("Telegram did not accept the message")
+
+
 def send(channel: dict[str, Any], text: str) -> None:
     """
     Отправить одно сообщение в чат. Ошибку поднимает наверх.
@@ -149,22 +196,7 @@ def send(channel: dict[str, Any], text: str) -> None:
                     (channel["id"],))
     secret = decrypt(str(row["secret_enc"])) if row and row["secret_enc"] else ""
 
-    url = f"{TELEGRAM_API}/bot{secret}/sendMessage"
-    payload = {
-        "chat_id": channel["address"],
-        "text": text,
-        # Без разметки: имена точек приходят от человека и могут содержать
-        # что угодно, а сообщение с битой разметкой Телеграм не принимает
-        "disable_web_page_preview": True,
-    }
-
-    body = json.dumps(payload).encode("utf-8")
-    request = urllib.request.Request(
-        url, data=body, method="POST",
-        headers={"Content-Type": "application/json", "User-Agent": "tikpilot"},
-    )
-    with urllib.request.urlopen(request, timeout=TIMEOUT) as answer:  # noqa: S310
-        answer.read()
+    _send_message(secret, str(channel["address"]), text, TIMEOUT)
 
 
 # --------------------------------------------------------------- ограничители

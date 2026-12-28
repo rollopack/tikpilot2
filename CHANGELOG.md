@@ -2,6 +2,26 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## Unreleased
+
+### Added
+
+- Conditional OTP for browser sign-ins outside trusted networks, with
+  per-user email and Telegram channels and one-time recovery codes.
+- Telegram OTP delivery through the first configured notification bot.
+
+### Changed
+
+- Recovery codes are generated only on explicit user request.
+- Grouped the Access settings and renamed the Thresholds settings tab to
+  Notifications.
+
+### Fixed
+
+- Telegram channel verification is invalidated when its notification bot
+  changes, and delivery failures give actionable guidance without exposing
+  bot credentials.
+
 ## 1.3.1 — WireGuard peer management
 
 ### Added
