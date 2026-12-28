@@ -2,7 +2,7 @@
 
 This changelog covers the independent Tikpilot² release line.
 
-## Unreleased
+## 1.4.0 — Conditional OTP
 
 ### Added
 
@@ -15,8 +15,8 @@ This changelog covers the independent Tikpilot² release line.
 - Recovery codes are generated only on explicit user request.
 - Grouped the Access settings and renamed the Thresholds settings tab to
   Notifications.
-- Shortened the README and split operator, deployment, and development
-  documentation into focused guides.
+- Updated and shortened the README; split operator, deployment, and
+  development documentation into focused guides.
 
 ### Fixed
 
