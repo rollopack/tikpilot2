@@ -2,6 +2,18 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.1 — Faster development checks
+
+### Changed
+
+- `check.sh` runs tests in parallel with pytest-xdist by default, with
+  configurable worker counts and a serial mode.
+
+### Fixed
+
+- Isolated xdist workers' test data and syslog ports, and guarded test-runner
+  setup when changing directories or creating temporary data.
+
 ## 1.4.0 — Conditional OTP
 
 ### Added

@@ -6447,6 +6447,7 @@ def test_screenshot_mode_hides_the_real_fleet(client, router):
 
     demo.forget()
     _add_device(client, router, "NV Bufet 730")
+    client.get("/lang/en", follow_redirects=False)
 
     honest = client.get("/devices?status=").text
     assert "NV Bufet 730" in honest and router.host in honest
@@ -11442,6 +11443,16 @@ def test_manual_panel_archive_runs_in_background_and_exposes_progress(
     archive_root.mkdir()
     archive_path = archive_root / "tikpilot-panel-synthetic.tar.gz"
     monkeypatch.setattr(worker, "notify", lambda: None)
+    dispatcher_query = worker.query
+
+    def hide_panel_archives_from_dispatcher(sql, params=()):
+        rows = dispatcher_query(sql, params)
+        if "SELECT id, action FROM jobs WHERE status = 'pending'" in sql:
+            return [row for row in rows if row["action"] != "panel_archive"]
+        return rows
+
+    # This test runs the queued job itself; keep the app dispatcher from racing it.
+    monkeypatch.setattr(worker, "query", hide_panel_archives_from_dispatcher)
     monkeypatch.setattr(panelbackup, "archive_dir", lambda: archive_root)
 
     def slow_build(include_device_backups=True, progress_callback=None):
@@ -12121,6 +12132,7 @@ def test_syslog_parses_what_routers_actually_send():
     assert row["severity_name"] == "warning", "важность не взята из слова"
 
 
+@pytest.mark.xdist_group("syslog")
 def test_silent_tcp_connection_is_closed_and_counted(client, router):
     """
     Молчащее соединение закрывается само, а открытые считаются.
@@ -12162,6 +12174,7 @@ def test_silent_tcp_connection_is_closed_and_counted(client, router):
         syslog.stop()
 
 
+@pytest.mark.xdist_group("syslog")
 def test_syslog_receives_over_real_sockets(client, router):
     """
     Строки принимаются по UDP и TCP и доезжают до страницы.
@@ -12220,6 +12233,7 @@ def test_syslog_receives_over_real_sockets(client, router):
         syslog.stop()
 
 
+@pytest.mark.xdist_group("syslog")
 def test_syslog_survives_a_failing_write(client, router):
     """
     Ошибка записи не гасит приём журнала навсегда.
@@ -12322,6 +12336,7 @@ def test_syslog_survives_a_device_deleted_mid_flight(client, router):
     assert row["source"] == "127.0.0.1"
 
 
+@pytest.mark.xdist_group("syslog")
 def test_syslog_watchdog_notices_a_dead_thread(client, router):
     """
     Сторож поднимает приём, если поток остановился.
@@ -12416,45 +12431,62 @@ def test_syslog_feed_scrolls_instead_of_paging(client, router):
     Поэтому свежие внизу, старые подгружаются при прокрутке вверх.
     """
     from app import syslog
-    from app.database import execute
+    from app.database import execute, utcnow
 
     _add_device(client, router, "feed-device")
     syslog._sources.refresh(force=True)
     execute("DELETE FROM syslog")
 
+    rows = []
     for number in range(420):
-        syslog.receive_for_tests(
-            f"<134>Aug  7 10:00:00 rtr system,info строка {number}", "127.0.0.1")
-    syslog.flush()
+        raw = f"<134>Aug  7 10:00:00 rtr system,info feed-row {number}"
+        rows.append({
+            **syslog.parse(raw),
+            "device_id": None,
+            "device_name": "feed-device",
+            "source": "127.0.0.1",
+            "ts": utcnow(),
+        })
+    syslog.save(rows)
 
-    page = client.get("/syslog").text
+    page = client.get("/syslog?q=feed-row").text
     assert 'class="pager"' not in page, "листалка вернулась в ленту"
     # Показывается последняя порция, а не всё сразу
-    assert "строка 419" in page and "строка 0<" not in page
+    assert "feed-row 419" in page and "feed-row 0<" not in page
     # Свежие внизу: так читают любой журнал
-    assert page.index("строка 120") < page.index("строка 419")
+    assert page.index("feed-row 120") < page.index("feed-row 419")
     # И видно, что выше что-то есть
     assert "more above, scroll up" in page
 
-    ids = [r["id"] for r in query("SELECT id FROM syslog ORDER BY id")]
+    ids = [
+        r["id"] for r in query(
+            "SELECT id FROM syslog WHERE message LIKE 'feed-row %' ORDER BY id"
+        )
+    ]
 
     # Старые строки: отдаются по возрастанию, чтобы страница вставила их
     # сверху одним куском, не переставляя уже показанное
-    older = client.get(f"/api/syslog?before={ids[200]}&limit=50").json()
+    older = client.get(
+        f"/api/syslog?before={ids[200]}&limit=50&q=feed-row"
+    ).json()
     assert len(older["rows"]) == 50
     assert older["rows"] == sorted(older["rows"], key=lambda r: r["id"])
     assert all(r["id"] < ids[200] for r in older["rows"])
     assert older["first"] == older["rows"][0]["id"], "нет якоря для следующей порции"
 
     # Новые строки для живой ленты
-    newer = client.get(f"/api/syslog?after={ids[-5]}&limit=50").json()
+    newer = client.get(
+        f"/api/syslog?after={ids[-5]}&limit=50&q=feed-row"
+    ).json()
     assert [r["id"] for r in newer["rows"]] == ids[-4:]
 
     # Фильтры действуют и на подгрузку старых, иначе лента показывала бы
     # не то, что человек выбрал
-    filtered = client.get(f"/api/syslog?before={ids[200]}&q=строка 15").json()
+    filtered = client.get(
+        f"/api/syslog?before={ids[200]}&q=feed-row 15"
+    ).json()
     assert filtered["rows"], "фильтр отсёк всё"
-    assert all("строка 15" in r["message"] for r in filtered["rows"])
+    assert all("feed-row 15" in r["message"] for r in filtered["rows"])
 
 
 def test_syslog_source_can_be_allowed_by_hand(client, router):
