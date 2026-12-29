@@ -17,6 +17,10 @@ pip install -r requirements-dev.txt
 The second command includes tests marked slow. For manual pytest runs, isolate
 `DATA_DIR` and disable dotenv loading so tests cannot touch real panel data:
 
+`check.sh` uses pytest-xdist with automatic worker selection by default. Set
+`CHECK_WORKERS` to a worker count to control parallelism, or to `0` to run
+serially.
+
 ```bash
 test_data=$(mktemp -d)
 PYTHON_DOTENV_DISABLED=1 DATA_DIR="$test_data" MONITOR_ENABLED=0 \
