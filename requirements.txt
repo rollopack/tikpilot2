@@ -1,6 +1,6 @@
-# Версии указаны «не ниже», а не жёстко: так pip берёт готовые сборки под любую
-# версию Python (включая свежие 3.13/3.14) и ничего не компилирует локально.
-# Верхние границы отсекают мажорные обновления с ломающими изменениями.
+# Minimum versions are specified instead of exact pins so pip can choose
+# compatible prebuilt wheels for supported Python versions (including 3.13/3.14)
+# without compiling packages locally. Upper bounds prevent breaking major updates.
 
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.34,<1.0
@@ -11,9 +11,8 @@ cryptography>=44.0
 bcrypt>=4.2,<6.0
 librouteros>=3.4,<4.0
 python-dotenv>=1.0,<2.0
-# QR-код конфигурации WireGuard. Чистый Python без своих зависимостей,
-# нужен только чтобы не тянуть библиотеку QR из интернета в браузер.
+# QR-code generation for WireGuard configurations. Pure Python with no extra
+# dependencies, avoiding the need to load a QR library from the internet in the browser.
 segno>=1.6,<2.0
-# Терминал: SSH до роутера. Нужен только странице «Терминал»,
-# всё остальное панель делает по API.
+# SSH for the terminal page. The rest of the panel communicates through the API.
 paramiko>=3.4,<6.0

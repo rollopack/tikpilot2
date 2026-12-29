@@ -4,6 +4,7 @@
 #
 #   ./check.sh          fast: tests without waits, translations, module imports
 #   ./check.sh --all    full suite, including tests with real delays
+#   CHECK_WORKERS=0     run pytest serially; otherwise xdist defaults to auto
 #
 # Fast mode skips tests marked slow: they wait for real events (device reboot,
 # slow package download, scheduled launch), and elapsed time is part of what
@@ -13,12 +14,21 @@
 # ---------------------------------------------------------------------------
 set -uo pipefail
 
-cd "$(dirname "${BASH_SOURCE[0]}")"
+script_dir="$(dirname "${BASH_SOURCE[0]}")"
+if ! cd "$script_dir"; then
+    printf '\033[1;31m [x]\033[0m cannot enter project directory: %s\n' "$script_dir" >&2
+    exit 1
+fi
 
 export PYTHON_DOTENV_DISABLED=1
 
 ALL=0
 [ "${1:-}" = "--all" ] && ALL=1
+CHECK_WORKERS="${CHECK_WORKERS:-auto}"
+PYTEST_ARGS=(-q -p no:cacheprovider)
+if [ "$CHECK_WORKERS" != "0" ]; then
+    PYTEST_ARGS+=(-n "$CHECK_WORKERS" --dist=loadgroup)
+fi
 
 PY=python3
 [ -x .venv/bin/python ] && PY=.venv/bin/python
@@ -27,7 +37,10 @@ PY=python3
 # Remove only a directory created here; leave a user-provided DATA_DIR alone.
 DATA_DIR_CREATED=0
 if [ -z "${DATA_DIR:-}" ]; then
-    DATA_DIR="$(mktemp -d)"
+    if ! DATA_DIR="$(mktemp -d)"; then
+        printf '\033[1;31m [x]\033[0m cannot create temporary DATA_DIR\n' >&2
+        exit 1
+    fi
     DATA_DIR_CREATED=1
 fi
 export DATA_DIR
@@ -91,9 +104,9 @@ PY
 
 step "Tests"
 if [ "$ALL" = "1" ]; then
-    $PY -m pytest -q -p no:cacheprovider || fail=1
+    "$PY" -m pytest "${PYTEST_ARGS[@]}" || fail=1
 else
-    $PY -m pytest -q -p no:cacheprovider -m "not slow" || fail=1
+    "$PY" -m pytest "${PYTEST_ARGS[@]}" -m "not slow" || fail=1
     printf '\033[1;33m [!]\033[0m %s\n' "slow tests skipped; run ./check.sh --all before release"
 fi
 
