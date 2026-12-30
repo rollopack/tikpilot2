@@ -246,7 +246,7 @@ class MikroTik:
     # ------------------------------------------------------------ information
     def system_info(self) -> dict[str, Any]:
         """Collect version, health, firmware and network data for verification."""
-        info: dict[str, str] = {}
+        info: dict[str, Any] = {}
         res = self.cmd("/system/resource/print")
         if res:
             r = res[0]
@@ -280,6 +280,23 @@ class MikroTik:
             routerboard = {}
         info["current_firmware"] = str(routerboard.get("current-firmware") or "")
         info["upgrade_firmware"] = str(routerboard.get("upgrade-firmware") or "")
+
+        info["public_ip"] = ""
+        try:
+            cloud = self.cmd("/ip/cloud/print")
+        except DeviceError as exc:
+            if not _unsupported_routeros_command(exc):
+                raise
+            cloud = []
+        for row in cloud:
+            try:
+                address = ipaddress.ip_address(
+                    str(row.get("public-address") or "").strip())
+            except ValueError:
+                continue
+            if address.version == 4 and address.is_global:
+                info["public_ip"] = str(address)
+                break
 
         addresses = self.cmd("/ip/address/print")
         info["ip_addresses"] = []

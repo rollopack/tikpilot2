@@ -453,6 +453,8 @@ CREATE TABLE IF NOT EXISTS devices (
     identity      TEXT NOT NULL DEFAULT '',
     uptime        TEXT NOT NULL DEFAULT '',
     cpu_load      TEXT NOT NULL DEFAULT '',
+    public_ip     TEXT NOT NULL DEFAULT '',
+    public_ip_at  TEXT,
     free_memory   TEXT NOT NULL DEFAULT '',
     -- Всего памяти на плате, байты: свободную память судим долей от неё
     total_memory  INTEGER NOT NULL DEFAULT 0,
@@ -831,6 +833,8 @@ CREATE TABLE IF NOT EXISTS backup_schedules (
 MIGRATIONS: dict[str, list[tuple[str, str]]] = {
     "devices": [
         ("architecture", "TEXT NOT NULL DEFAULT ''"),
+        ("public_ip", "TEXT NOT NULL DEFAULT ''"),
+        ("public_ip_at", "TEXT"),
         ("current_firmware", "TEXT NOT NULL DEFAULT ''"),
         ("upgrade_firmware", "TEXT NOT NULL DEFAULT ''"),
         # Всего памяти на плате, байты. Нужно, чтобы судить о свободной
@@ -1081,6 +1085,12 @@ def save_device_info(device_id: int, info: dict[str, Any]) -> None:
             device_id,
             info["ip_addresses"],
             info["wireguard_peers"],
+        )
+    if "public_ip" in info:
+        public_ip = str(info.get("public_ip") or "").strip()
+        execute(
+            "UPDATE devices SET public_ip = ?, public_ip_at = ? WHERE id = ?",
+            (public_ip, now if public_ip else None, device_id),
         )
 
 
