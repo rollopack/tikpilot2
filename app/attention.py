@@ -296,17 +296,20 @@ def _check_rollbacks(scope: tuple[str, list[Any]]) -> Item | None:
     )
 
 
-def _check_jobs(scope: tuple[str, list[Any]]) -> Item | None:
+def _check_jobs(
+    scope: tuple[str, list[Any]], include_panel_archives: bool = False
+) -> Item | None:
     """
     Задачи, где были ошибки, за последние сутки.
 
     Область видимости здесь не при чём: задача общая, а не устройства,
     и её номер и так виден в истории.
     """
+    archive_filter = "" if include_panel_archives else " AND action <> 'panel_archive'"
     rows = [dict(r) for r in query(
         "SELECT id, action_label, fail_count FROM jobs"
         " WHERE fail_count > 0 AND finished_at >= datetime('now', '-1 day')"
-        " ORDER BY id DESC"
+        f"{archive_filter} ORDER BY id DESC"
     )]
     if not rows:
         return None
@@ -567,7 +570,11 @@ CHECKS: tuple[Callable[[tuple[str, list[Any]]], Item | None], ...] = (
 )
 
 
-def collect(scope: tuple[str, list[Any]] = ("", [])) -> list[Item]:
+def collect(
+    scope: tuple[str, list[Any]] = ("", []),
+    *,
+    include_panel_archives: bool = False,
+) -> list[Item]:
     """
     Все проверки разом, важное сверху.
 
@@ -578,7 +585,12 @@ def collect(scope: tuple[str, list[Any]] = ("", [])) -> list[Item]:
     items: list[Item] = []
     for check in CHECKS:
         try:
-            item = check(scope)
+            if check is _check_jobs:
+                item = check(
+                    scope, include_panel_archives=include_panel_archives
+                )
+            else:
+                item = check(scope)
         except Exception:  # noqa: BLE001 — одна проверка не должна гасить сводку
             log.exception("Attention check %s failed", getattr(check, "__name__", "?"))
             continue

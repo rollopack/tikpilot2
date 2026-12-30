@@ -188,22 +188,33 @@ def _validate_action_params(
 
 def _parse_schedule(value: Any) -> str | None:
     """
-    Convert a browser-local scheduled time to a UTC database value.
+    Convert a scheduled time to a UTC database value.
 
     An empty value means immediate execution. Any non-empty value must use a
     supported datetime-local format and represent a valid calendar date.
+    Explicit offsets identify the browser's intended instant; legacy naive
+    values retain their previous server-local interpretation.
     """
     if value is None:
         return None
     text = str(value).strip()
     if not text:
         return None
-    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%dT%H:%M:%S"):
+    formats = (
+        "%Y-%m-%dT%H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+        "%Y-%m-%dT%H:%M%z",
+        "%Y-%m-%dT%H:%M:%S%z",
+        "%Y-%m-%dT%H:%M:%S.%f%z",
+    )
+    for fmt in formats:
         try:
-            local = datetime.strptime(text, fmt).astimezone()
+            scheduled = datetime.strptime(text, fmt)
         except ValueError:
             continue
-        return local.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+        if scheduled.tzinfo is None:
+            scheduled = scheduled.astimezone()
+        return scheduled.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     raise ValueError("Enter a valid scheduled date and time")
 
 

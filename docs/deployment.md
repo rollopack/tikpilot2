@@ -147,9 +147,26 @@ pass a valid `X-Forwarded-For` chain and prevent clients from spoofing it.
 
 ## Panel backups and troubleshooting
 
-Panel archives include the database, encryption key, `.env`, and device
-backups. Anyone holding an archive can recover router credentials; store it
-encrypted and restrict access. A basic manual archive is:
+Panel archives include the database and, when selected, device backups, plus
+`data/fernet.key` when that file exists. They do **not** include `.env` or a
+`FERNET_KEY` supplied through the process environment.
+
+If the source installation uses the `FERNET_KEY` environment variable, preserve
+its exact value separately and configure that same value in the restored
+installation **before it starts**. For Docker, put it in the `.env` file read
+by Compose; for a host install, put it in the target application's `.env`.
+When using `restore-panel.sh`, provide it in the private `env` file beside the
+restore script so it is copied before the service starts. Keep that temporary
+file owner-only (`600`) and remove it securely after the restore. Environment
+configuration overrides
+`data/fernet.key`; a different target value makes the stored router passwords
+undecryptable. If the source used the file-based key, restore the archived
+`data/fernet.key` and leave `FERNET_KEY` unset. Without the matching key, router
+passwords cannot be recovered. Treat both the archive and any separately stored
+key as highly sensitive; do not put the key in shell history, tickets, or
+unprotected backups.
+
+A basic manual archive is:
 
 ```bash
 tar czf tikpilot2-$(date +%F).tar.gz data/ .env
