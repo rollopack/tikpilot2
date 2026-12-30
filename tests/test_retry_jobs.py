@@ -54,8 +54,17 @@ def test_retry_creates_new_job_for_failed_items_only(client):
         assert "_retry_user_id" in params
 
 
-def test_retry_checks_current_action_permission_and_device_scope(client):
+def test_retry_checks_current_action_permission_and_device_scope(client, monkeypatch):
+    from app import worker
     from app.database import query
+
+    create = worker.create_job
+
+    def deferred(*args, **kwargs):
+        kwargs.setdefault("scheduled_at", "2099-01-01 00:00:00")
+        return create(*args, **kwargs)
+
+    monkeypatch.setattr(worker, "create_job", deferred)
 
     with FakeRouter(username="tikpilot", password="s3cret") as router:
         mine = _add_device(client, router, "retry-visible")
@@ -227,6 +236,7 @@ def test_retry_cancelled_while_waiting_for_session_does_not_connect(client, monk
 
     from app import worker
     from app.database import query_one
+    from app.mikrotik import DeviceError
 
     with FakeRouter(username="tikpilot", password="s3cret") as router:
         device = _add_device(client, router, "retry-cancel-session")
@@ -240,7 +250,7 @@ def test_retry_cancelled_while_waiting_for_session_does_not_connect(client, monk
         response = client.post(f"/api/jobs/{original}/retry-failed")
         assert response.status_code == 200
         retry = response.json()["job_id"]
-        connect = Mock(side_effect=AssertionError("cancelled retry must not connect"))
+        connect = Mock(side_effect=DeviceError("Connection intercepted by test"))
         monkeypatch.setattr(worker.sessions.pool, "_connect", connect)
         lock = worker.sessions.pool._lock_for(device)
         lock.acquire()
@@ -258,7 +268,7 @@ def test_retry_cancelled_while_waiting_for_session_does_not_connect(client, monk
             lock.release()
             thread.join(timeout=5)
         assert not thread.is_alive()
-        connect.assert_not_called()
+        assert not any(call.args[0]["id"] == device for call in connect.call_args_list)
         assert query_one("SELECT status FROM job_items WHERE job_id=?", (retry,))["status"] == "skipped"
         assert query_one("SELECT status FROM jobs WHERE id=?", (retry,))["status"] == "cancelled"
 

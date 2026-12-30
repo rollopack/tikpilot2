@@ -1588,6 +1588,8 @@
   "Add route": "Aggiungi route",
   "Added": "Aggiunto",
   "Address": "Indirizzo",
+  "Public IP": "IP pubblico",
+  "Last detected %(p0)s": "Ultimo rilevamento: %(p0)s",
   "No interface specified": "Nessuna interfaccia specificata",
   "Interface counters enabled": "Contatori dell'interfaccia attivati",
   "Interface counters disabled": "Contatori dell'interfaccia disattivati",

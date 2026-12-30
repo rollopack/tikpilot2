@@ -170,6 +170,17 @@
         <table>
             <tbody>
             <tr><td class="muted" style="width:220px">Address</td><td class="mono">{{ device.host }}</td></tr>
+            {% if device.public_ip %}
+            <tr>
+                <td class="muted">{{ _("Public IP") }}</td>
+                <td>
+                    <span class="mono">{{ device.public_ip }}</span>
+                    {% if device.public_ip_at %}
+                    <div class="small muted">{{ _("Last detected %(p0)s", p0=(device.public_ip_at | dt)) }}</div>
+                    {% endif %}
+                </td>
+            </tr>
+            {% endif %}
             <tr><td class="muted">API port</td><td class="mono">{{ device.api_port }}{% if device.use_ssl %} (SSL){% endif %}</td></tr>
             <tr><td class="muted">{{ _("FTP / SSH") }}</td><td class="mono">{{ device.ftp_port }} / {{ device.ssh_port or 22 }}</td></tr>
             <tr><td class="muted">User</td><td class="mono">{{ device.username }}</td></tr>
@@ -216,6 +227,9 @@
                         {% for address in device_addresses %}
                             {% if not loop.first %}<br>{% endif %}
                             <span class="mono">{{ address.address }}</span>
+                            {% if device.public_ip and address.address.split('/')[0] == device.public_ip %}
+                                <span class="badge">{{ _("Public IP") }}</span>
+                            {% endif %}
                             {% if address.interface %}<span class="muted"> · {{ address.interface }}</span>{% endif %}
                         {% endfor %}
                     {% else %}—{% endif %}

@@ -268,6 +268,54 @@ def test_connect_and_read_system_info(router):
     assert info["wireguard_peers"] == []
 
 
+def test_system_info_collects_public_ipv4_from_routeros_cloud(router):
+    router.cloud = [{"public-address": "91.79.217.182"}]
+
+    with MikroTik(_device(router), "s3cret") as mt:
+        info = mt.system_info()
+
+    assert info["public_ip"] == "91.79.217.182"
+
+
+@pytest.mark.parametrize("address", [
+    "",
+    "192.168.1.1",
+    "100.71.4.8",
+    "not-an-ip",
+    "2001:4860:4860::8888",
+])
+def test_system_info_ignores_unusable_public_ipv4_from_routeros_cloud(router, address):
+    router.cloud = [{"public-address": address}]
+
+    with MikroTik(_device(router), "s3cret") as mt:
+        info = mt.system_info()
+
+    assert info["public_ip"] == ""
+
+
+def test_save_device_info_persists_and_clears_public_ip(client, router):
+    from app.database import query_one, save_device_info
+
+    device_id = _add_device(client, router, "public-ip-snapshot")
+    save_device_info(device_id, {"public_ip": "91.79.217.182"})
+
+    row = query_one("SELECT public_ip, public_ip_at FROM devices WHERE id = ?",
+                    (device_id,))
+    assert row["public_ip"] == "91.79.217.182"
+    assert row["public_ip_at"]
+
+    # Partial updates used by older call sites must leave this snapshot alone.
+    save_device_info(device_id, {"ros_version": "7.25.1"})
+    assert query_one("SELECT public_ip FROM devices WHERE id = ?",
+                     (device_id,))["public_ip"] == "91.79.217.182"
+
+    save_device_info(device_id, {"public_ip": ""})
+    row = query_one("SELECT public_ip, public_ip_at FROM devices WHERE id = ?",
+                    (device_id,))
+    assert row["public_ip"] == ""
+    assert row["public_ip_at"] is None
+
+
 def test_system_info_does_not_hide_routerboard_transport_errors(router):
     with MikroTik(_device(router), "s3cret") as mt:
         original_cmd = mt.cmd
@@ -4551,6 +4599,50 @@ def test_device_detail_renders_without_waiting_for_router_queries(client, router
     response = client.get(f"/devices/{device_id}")
 
     assert response.status_code == 200
+
+
+def test_device_detail_shows_public_ip_only_when_available(client, router):
+    from app.database import execute
+
+    device_id = _add_device(client, router, "detail-public-ip")
+
+    missing = client.get(f"/devices/{device_id}").text
+    assert '<td class="muted">Public IP</td>' not in missing
+
+    execute(
+        "UPDATE devices SET public_ip=?, public_ip_at=? WHERE id=?",
+        ("91.79.217.182", "2026-01-02T03:04:05+00:00", device_id),
+    )
+    available = client.get(f"/devices/{device_id}").text
+
+    assert '<td class="muted">Public IP</td>' in available
+    assert "91.79.217.182" in available
+
+
+@pytest.mark.parametrize(("interface_address", "expected_badges"), [
+    ("91.79.217.182/24", 1),
+    ("192.168.1.1/24", 0),
+])
+def test_device_detail_marks_other_address_only_when_it_matches_public_ip(
+        client, router, interface_address, expected_badges):
+    from app.database import execute
+
+    device_id = _add_device(client, router, "detail-public-ip-match")
+    execute("UPDATE devices SET public_ip=? WHERE id=?",
+            ("91.79.217.182", device_id))
+    execute(
+        "INSERT INTO device_network_addresses (device_id,address,interface,updated_at) "
+        "VALUES (?,?,?,?)",
+        (device_id, interface_address, "ether1", "2026-01-02T03:04:05+00:00"),
+    )
+
+    page = client.get(f"/devices/{device_id}").text
+    other_addresses = page.split(
+        '<td class="muted">Other IP addresses</td>', 1)[1].split("</tr>", 1)[0]
+
+    assert other_addresses.count('<span class="badge">Public IP</span>') == expected_badges
+    if expected_badges:
+        assert "91.79.217.182/24" in other_addresses
 
 
 def test_device_detail_shows_enabled_secondary_router_addresses(client, router):

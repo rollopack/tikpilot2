@@ -2,6 +2,13 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## Unreleased
+
+### Added
+
+- Device details show the public IPv4 reported by RouterOS Cloud when available
+  and mark an exact match among the router's local IP addresses.
+
 ## 1.4.2 — Clearer device uptimes
 
 ### Changed
