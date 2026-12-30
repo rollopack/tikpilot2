@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import ipaddress
+import re
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -342,6 +343,15 @@ async def devices_rows(
 DEVICE_CLIENTS_LIMIT = 500
 
 
+def _device_client_ip_key(client: dict[str, Any]) -> tuple[int, int, int, str]:
+    value = str(client.get("ip") or "").split("/", 1)[0].strip()
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        return (1, 0, 0, str(client.get("mac") or ""))
+    return (0, address.version, int(address), str(client.get("mac") or ""))
+
+
 def _device_clients(device_id: int, user) -> list[dict[str, Any]]:
     """
     Клиенты этой точки: сначала те, кого видели недавно.
@@ -351,10 +361,73 @@ def _device_clients(device_id: int, user) -> list[dict[str, Any]]:
     """
     if not permissions.has(user, "clients.view"):
         return []
-    return [dict(r) for r in query(
+    from ..clients import parse_signal_strength
+
+    rows = [dict(r) for r in query(
         "SELECT * FROM clients WHERE device_id = ? "
         "ORDER BY last_seen DESC, id DESC LIMIT ?",
         (device_id, DEVICE_CLIENTS_LIMIT))]
+    for row in rows:
+        row["signal_details"] = parse_signal_strength(row.get("signal"))
+    return sorted(rows, key=_device_client_ip_key)
+
+
+_HUMAN_MEMORY = re.compile(
+    r"^\s*(\d+(?:\.\d+)?)\s*(B|KiB|MiB|GiB|TiB)\s*$",
+    re.IGNORECASE,
+)
+_MEMORY_MULTIPLIERS = {
+    "b": 1,
+    "kib": 1024,
+    "mib": 1024 ** 2,
+    "gib": 1024 ** 3,
+    "tib": 1024 ** 4,
+}
+
+
+def _device_resources(device: dict[str, Any]) -> dict[str, int | str | None]:
+    """Prepare safe, display-only resource values from the saved device data."""
+    try:
+        cpu = int(float(device.get("cpu_load") or ""))
+        cpu = min(100, max(0, cpu))
+    except (TypeError, ValueError):
+        cpu = None
+
+    try:
+        total_memory = max(0, int(device.get("total_memory") or 0))
+    except (TypeError, ValueError):
+        total_memory = 0
+
+    free_memory = None
+    match = _HUMAN_MEMORY.fullmatch(str(device.get("free_memory") or ""))
+    if match:
+        free_memory = int(
+            float(match.group(1)) * _MEMORY_MULTIPLIERS[match.group(2).lower()]
+        )
+
+    if not total_memory or free_memory is None:
+        used_memory = memory_percent = None
+        used_label = total_label = None
+    else:
+        used_memory = max(0, total_memory - min(total_memory, free_memory))
+        memory_percent = round(used_memory * 100 / total_memory)
+        divisor, unit = 1, "B"
+        for candidate, factor in (
+                ("KiB", 1024), ("MiB", 1024 ** 2),
+                ("GiB", 1024 ** 3), ("TiB", 1024 ** 4)):
+            if total_memory >= factor:
+                divisor, unit = factor, candidate
+        used_label = f"{used_memory / divisor:.1f} {unit}"
+        total_label = f"{total_memory / divisor:.1f} {unit}"
+
+    return {
+        "cpu_percent": cpu,
+        "memory_used": used_memory,
+        "memory_total": total_memory or None,
+        "memory_percent": memory_percent,
+        "memory_used_label": used_label,
+        "memory_total_label": total_label,
+    }
 
 
 def _device_charts(device_id: int, hours: int, lang: str = "en") -> dict[str, str]:
@@ -554,7 +627,7 @@ def device_detail(request: Request, device_id: int, hours: int = 24,
     if not permissions.can_touch(user, [device_id]):
         raise Forbidden()
     device = query_one(
-        "SELECT d.*, g.name AS group_name FROM devices d "
+        "SELECT d.*, g.name AS group_name, g.color AS group_color FROM devices d "
         "LEFT JOIN groups g ON g.id = d.group_id WHERE d.id = ?",
         (device_id,),
     )
@@ -589,7 +662,7 @@ def device_detail(request: Request, device_id: int, hours: int = 24,
         update_available=_update_available(dict(device)),
         routerboard_update_available=_routerboard_update_available(dict(device)),
         ahead_of_channel=_ahead_of_channel(dict(device)),
-        device_addresses=device_addresses,
+        other_addresses=device_addresses,
         wg_connections=wg_connections,
         can_view_wireguard=permissions.has(user, "wireguard.peers.manage"),
         groups=_groups(),
@@ -597,6 +670,7 @@ def device_detail(request: Request, device_id: int, hours: int = 24,
         backups=backups,
         timeline=monitor.device_timeline(device_id, 40),
         clients=_device_clients(device_id, user),
+        resources=_device_resources(dict(device)),
         clients_total=query_one(
             "SELECT COUNT(*) AS c FROM clients WHERE device_id = ?",
             (device_id,))["c"],

@@ -15,30 +15,52 @@
 
 {% block content %}
 {% set action_target_label = _("device “%(p0)s”", p0=(device.name)) %}
-<div class="page-head">
-    <div>
-        <h1>{{ device.name }}</h1>
-        <div class="sub">
-            <span class="mono">{{ device.host }}:{{ device.api_port }}</span>
-            {% if device.group_name %} · {{ device.group_name }}{% endif %}
-            {% if device.comment %} · {{ device.comment }}{% endif %}
+<div class="page-head device-detail-head">
+    <div class="device-heading">
+        <div>
+            <h1>{{ device.name }}
+                {% if device.status == 'online' %}
+                    <span class="badge online"><span class="led"></span>{{ _("online") }}</span>
+                {% elif device.status == 'offline' %}
+                    <span class="badge offline"><span class="led"></span>{{ _("offline") }}</span>
+                {% else %}
+                    <span class="badge unknown"><span class="led"></span>{{ _("unknown") }}</span>
+                {% endif %}
+                {% if device.group_name %}
+                    <span class="badge tag-{{ device.group_color or 'slate' }}">{{ device.group_name }}</span>
+                {% endif %}
+            </h1>
+            <div class="sub device-meta">
+                <span>{{ _("Uptime") }}: {{ device.uptime | uptime_display }} - {{ _("Last checked") }}: {{ device.last_check | dt }}</span>
+            </div>
+            {% if device.comment %}
+            <div class="small muted device-comment">{{ device.comment }}</div>
+            {% endif %}
         </div>
     </div>
-    <div class="btn-row">
+    <div class="btn-row device-detail-actions">
         <button class="btn primary"
                 onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }})">
-            Run action
+            {{ _("Run action") }}
         </button>
-        <button class="btn"
-                onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'check')">Check</button>
-        <button class="btn"
-                onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'check_updates')">Updates</button>
-        {# Measure throughput to another site. Keep this action here because
-           the question is about this specific location; it still uses the
-           shared action dialog. #}
-        <button class="btn"
-                onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'speedtest')">Speed test</button>
-        <a class="btn" href="/devices/{{ device.id }}/report">Report</a>
+        <details class="device-tools">
+            <summary class="btn">{{ _("Tools") }}</summary>
+            <div class="device-tools-menu">
+                <button class="menu-item" type="button"
+                        onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'check')">
+                    {{ _("Check") }}
+                </button>
+                <button class="menu-item" type="button"
+                        onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'check_updates')">
+                    {{ _("Check for updates") }}
+                </button>
+                <button class="menu-item" type="button"
+                        onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'speedtest')">
+                    {{ _("Speed test") }}
+                </button>
+                <a class="menu-item" href="/devices/{{ device.id }}/report">{{ _("Report") }}</a>
+            </div>
+        </details>
         {# Link to the device's web interface only when www or www-ssl is
            enabled, using the port from its inventory. The link opens on the
            person's computer, not the panel server, so reachability cannot be
@@ -47,11 +69,17 @@
         <a class="btn" href="{{ passport.webfig }}"
            target="_blank" rel="noopener noreferrer">WebFig</a>
         {% endif %}
-        <button class="btn" onclick="editDevice({{ device.id }})">Edit</button>
-        <a class="btn" href="{{ return_to }}">{{ _("Back to list") }}</a>
+        <button class="btn" onclick="editDevice({{ device.id }})">{{ _("Edit") }}</button>
+        <a class="btn device-back" href="{{ return_to }}">
+            <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                <path d="M19 12H5m7 7-7-7 7-7"/>
+            </svg>
+            <span>{{ _("Back to list") }}</span>
+        </a>
     </div>
 </div>
 
+<div class="device-detail-sections">
 {# A disabled device otherwise looks ordinary and retains its last polled
    status, which can lead people to investigate an outage that does not exist.
    State the condition directly instead of hiding it in the edit dialog. #}
@@ -91,256 +119,265 @@
 </div>
 {% endif %}
 
-<!-- --------------------------------------------------------------- status -->
-<div class="grid cols-4">
-    <div class="stat">
-        <div class="label">Status</div>
-        <div class="value" style="font-size:20px;margin-top:10px">
-            {% if device.status == 'online' %}<span class="badge online"><span class="led"></span>online</span>
-            {% elif device.status == 'offline' %}<span class="badge offline"><span class="led"></span>offline</span>
-            {% else %}<span class="badge unknown"><span class="led"></span>unknown</span>{% endif %}
-            {% if device.status == 'online' and device.api_ok is not none and not device.api_ok %}
-                <span class="badge pending">API unavailable</span>
-            {% endif %}
-        </div>
-        {# Keep the provider beside the status: when a site is down, people
-           quickly ask whose connection failed. Show sensor details in the
-           same compact way, below the value. #}
+<!-- --------------------------------------------------------------- summary -->
+<div class="grid cols-4 device-summary-grid">
+    <section class="stat device-summary-card">
+        <h2>{{ _("Internet") }}</h2>
+        <div class="device-summary-value mono">{{ device.public_ip or '—' }}</div>
+        {% if device.public_ip_at %}
+        <div class="small muted">{{ _("Last detected %(p0)s", p0=(device.public_ip_at | dt)) }}</div>
+        {% endif %}
         {% if device.operator %}
-        <div class="small muted" style="margin-top:6px">
+        {% set operator_detail = device.operator_detail or '' %}
+        {% if device.public_ip and operator_detail %}
+            {% set operator_detail = operator_detail | replace(device.public_ip, '') | trim(' ·') %}
+        {% endif %}
+        <div class="device-summary-note">
             {% set color = device.operator | operator_color %}
-            {% if color %}
-                <span class="badge tag-{{ color }}">{{ device.operator | t }}</span>
+            {% if color %}<span class="badge tag-{{ color }}">{{ device.operator | t }}</span>
             {% else %}{{ device.operator | t }}{% endif %}
-            {% if device.operator_detail %} · {{ device.operator_detail }}{% endif %}
+            {% if operator_detail %}<span class="muted"> · {{ operator_detail }}</span>{% endif %}
+        </div>
+        {% else %}
+        <div class="small muted">{{ _("Provider not detected") }}</div>
+        {% endif %}
+    </section>
+
+    <section class="stat device-summary-card">
+        <h2>{{ _("Device") }}</h2>
+        <div class="small muted device-model-label">{{ _("Model") }}</div>
+        <div class="device-summary-value">{{ (device.board_name | model_alias) or '—' }}</div>
+        <div class="small muted device-model-label">{{ _("Architecture") }}</div>
+        <div class="device-summary-value mono">{{ device.architecture or '—' }}</div>
+    </section>
+
+    <section class="stat device-summary-card">
+        <h2>{{ _("Software") }}</h2>
+        <div class="small muted">{{ _("RouterOS") }}</div>
+        <div class="device-summary-value">{{ device.ros_version or '—' }}</div>
+        <div class="small muted">
+            {{ _("channel %(p0)s", p0=(device.update_channel or '?')) }}
+        </div>
+        {% if ahead_of_channel %}
+        <div class="small text-warn">
+            {{ _("Installed version is newer than %(p0)s in the %(p1)s channel.", p0=device.latest_version, p1=(device.update_channel or '?')) }}
+        </div>
+        <div class="small muted">
+            {{ _("Installing %(p0)s would be a downgrade. It cannot be done through the update command and could damage the configuration.", p0=device.latest_version) }}
+        </div>
+        {% elif device.latest_version and not update_available %}
+        <div class="small text-ok">{{ _("up to date") }}</div>
+        {% elif not update_available and device.update_status %}
+        <div class="small muted">{{ device.update_status | t }}</div>
+        {% endif %}
+        {% if device.current_firmware %}
+        <div class="small muted device-firmware-status">
+            {{ _("RouterBOOT") }} · {{ device.current_firmware }}
+            {% if not routerboard_update_available and device.upgrade_firmware %}
+                · {{ _("up to date") }}
+            {% endif %}
         </div>
         {% endif %}
-    </div>
-    <div class="stat">
-        <div class="label">RouterOS</div>
-        <div class="value" style="font-size:20px">{{ device.ros_version or '—' }}</div>
         {% if update_available or routerboard_update_available %}
-            <div class="small" style="color:var(--warn);margin-top:6px">
-                {% if update_available %}
-                    {{ _("RouterOS: %(p0)s available", p0=device.latest_version) }}
-                {% endif %}
-                {% if routerboard_update_available %}
-                    {% if update_available %}<br>{% endif %}
-                    {{ _("RouterBOOT: %(p0)s available", p0=device.upgrade_firmware) }}
-                {% endif %}
-                <button class="btn sm danger" style="margin-left:6px"
-                        onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'upgrade_ros', {{ {'upgrade_routerboard': '1'} | tojson | forceescape if routerboard_update_available else 'null' }})">
-            Update
-                </button>
+        <div class="device-summary-note text-warn">
+            {% if update_available %}{{ _("RouterOS: %(p0)s available", p0=device.latest_version) }}{% endif %}
+            {% if routerboard_update_available %}
+                {% if update_available %}<br>{% endif %}
+                {{ _("RouterBOOT: %(p0)s available", p0=device.upgrade_firmware) }}
+            {% endif %}
+            <button class="btn sm danger device-update-button"
+                    onclick="openActionModal({device_ids: [{{ device.id }}]}, {{ action_target_label | tojson | forceescape }}, 'upgrade_ros', {{ {'upgrade_routerboard': '1'} | tojson | forceescape if routerboard_update_available else 'null' }})">
+                {{ _("Update") }}
+            </button>
+        </div>
+        {% endif %}
+    </section>
+
+    <section class="stat device-summary-card">
+        <h2>{{ _("Resources") }}</h2>
+        <div class="device-resource">
+            <div class="device-resource-label">
+                <span>{{ _("CPU") }}</span>
+                <strong>{% if resources.cpu_percent is not none %}{{ resources.cpu_percent }}%{% else %}—{% endif %}</strong>
             </div>
-        {% endif %}
-    </div>
-    <div class="stat">
-        <div class="label">Model</div>
-        <div class="value" style="font-size:20px">{{ (device.board_name | model_alias) if device.board_name else '—' }}</div>
-        {% if device.architecture %}
-        <div class="small muted" style="margin-top:6px">
-            {{ _("Architecture") }} · <span class="mono">{{ device.architecture }}</span>
-        </div>
-        {% endif %}
-    </div>
-    <div class="stat">
-        <div class="label">Uptime</div>
-        <div class="value" style="font-size:20px">{{ device.uptime | uptime_display }}</div>
-        {# Sensors vary by board: hAP has none, RB5009 reports temperature,
-           and CCR also reports power. Avoid empty tiles; show each value only
-           when the board provides it. #}
-        {% if device.temperature or device.voltage %}
-        <div class="small muted" style="margin-top:6px">
-            {% if device.temperature %}{{ device.temperature }} °C{% endif %}
-            {% if device.temperature and device.voltage %} · {% endif %}
-            {% if device.voltage %}{{ device.voltage }} V{% endif %}
-        </div>
-        {% endif %}
-    </div>
-</div>
-
-{# Keep connection details on the left and clients on the right. People more
-   often ask what is happening at a site than open Clients and filter by it. #}
-<div class="grid cols-2 pair">
-
-<div class="panel">
-     <h2>Connection details</h2>
-    <div class="table-wrap">
-        <table>
-            <tbody>
-            <tr><td class="muted" style="width:220px">Address</td><td class="mono">{{ device.host }}</td></tr>
-            {% if device.public_ip %}
-            <tr>
-                <td class="muted">{{ _("Public IP") }}</td>
-                <td>
-                    <span class="mono">{{ device.public_ip }}</span>
-                    {% if device.public_ip_at %}
-                    <div class="small muted">{{ _("Last detected %(p0)s", p0=(device.public_ip_at | dt)) }}</div>
-                    {% endif %}
-                </td>
-            </tr>
+            {% if resources.cpu_percent is not none %}
+            <div class="device-meter" role="meter" aria-label="{{ _('CPU usage') }}"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ resources.cpu_percent }}">
+                <span style="width:{{ resources.cpu_percent }}%"></span>
+            </div>
             {% endif %}
-            <tr><td class="muted">API port</td><td class="mono">{{ device.api_port }}{% if device.use_ssl %} (SSL){% endif %}</td></tr>
-            <tr><td class="muted">{{ _("FTP / SSH") }}</td><td class="mono">{{ device.ftp_port }} / {{ device.ssh_port or 22 }}</td></tr>
-            <tr><td class="muted">User</td><td class="mono">{{ device.username }}</td></tr>
-            <tr><td class="muted">Identity</td><td class="mono">{{ device.identity or '—' }}</td></tr>
-            <tr>
-                <td class="muted">RouterOS</td>
-                <td>
-                    <span class="mono">{{ device.ros_version or '—' }}</span>
-                    <span class="small muted"> · {{ _("channel %(p0)s", p0=(device.update_channel or '?')) }}</span>
-                    {% if update_available %}
-                        <div class="small" style="color:var(--warn);margin-top:4px">
-                            {{ _("RouterOS: %(p0)s available", p0=device.latest_version) }}
-                            <span class="muted">({{ device.update_status }})</span>
-                        </div>
-                    {% elif ahead_of_channel %}
-                        <span style="color:var(--warn)">installed version is newer than {{ device.latest_version }}
-                        in the {{ device.update_channel or '?' }} channel</span>
-                        <div class="small muted">
-                            No update is available. Installing {{ device.latest_version }} would be a downgrade:
-                            it cannot be done through the update command and could damage the configuration.
-                        </div>
-                    {% elif device.latest_version %}
-                        <div class="small muted" style="margin-top:4px">{{ _("up to date") }}</div>
-                    {% endif %}
-                </td>
-            </tr>
-            <tr>
-                <td class="muted">RouterBOOT</td>
-                <td class="mono">
-                    {% if device.current_firmware %}
-                        {{ device.current_firmware }}
-                    {% else %}{{ _("unavailable") }}{% endif %}
-                    {% if routerboard_update_available %}
-                        · {{ _("available %(p0)s", p0=device.upgrade_firmware) }}
-                    {% elif device.current_firmware and device.upgrade_firmware %}
-                        · {{ _("up to date") }}
-                    {% endif %}
-                </td>
-            </tr>
-            <tr>
-                <td class="muted">{{ _("Other IP addresses") }}</td>
-                <td>
-                    {% if device_addresses %}
-                        {% for address in device_addresses %}
-                            {% if not loop.first %}<br>{% endif %}
-                            <span class="mono">{{ address.address }}</span>
-                            {% if device.public_ip and address.address.split('/')[0] == device.public_ip %}
-                                <span class="badge">{{ _("Public IP") }}</span>
-                            {% endif %}
-                            {% if address.interface %}<span class="muted"> · {{ address.interface }}</span>{% endif %}
-                        {% endfor %}
+        </div>
+        <div class="device-resource">
+            <div class="device-resource-label">
+                    <span>{{ _("Memory used") }}</span>
+                    <strong>
+                    {% if resources.memory_used_label and resources.memory_total_label %}
+                        {{ resources.memory_used_label }} / {{ resources.memory_total_label }}
                     {% else %}—{% endif %}
-                </td>
-            </tr>
-            {% if can_view_wireguard %}
-            <tr>
-                <td class="muted">WireGuard</td>
-                <td>
-                    {% if wg_connections %}
-                        {% for connection in wg_connections %}
-                            {% if not loop.first %}<br>{% endif %}
-                            <div class="mono small">{{ connection.interface }}
-                                <span class="muted">· {{ connection.server_name }}</span>
-                            </div>
-                            <div>
-                                <a href="{{ connection.url }}">{{ connection.peer_name }}</a>
-                                {% set psk_label = _("Uses a pre-shared key (PSK)") %}
-                                {% if connection.disabled %}
-                                    <span class="badge offline">{{ _("disabled") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
-                                {% elif connection.connected %}
-                                    <span class="badge online">{{ _("connected") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
-                                {% else %}
-                                    <span class="badge pending">{{ _("not connected") }}{% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}</span>
-                                {% endif %}
-                            </div>
-                        {% endfor %}
-                    {% else %}{{ _("not detected") }}{% endif %}
-                </td>
-            </tr>
+                </strong>
+            </div>
+            {% if resources.memory_percent is not none %}
+            <div class="device-meter" role="meter" aria-label="{{ _('Memory usage') }}"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ resources.memory_percent }}">
+                <span style="width:{{ resources.memory_percent }}%"></span>
+            </div>
             {% endif %}
-            <tr>
-                <td class="muted">{{ _("CPU / memory") }}</td>
-                <td class="mono">{{ device.cpu_load or '—' }}{% if device.cpu_load %} %{% endif %}
-                    · {{ device.free_memory | t or '—' }}
-                </td>
-            </tr>
-            <tr><td class="muted">Last checked</td><td>{{ device.last_check | dt }}</td></tr>
-            <tr><td class="muted">Last response</td><td>{{ device.last_seen | dt }}</td></tr>
-            <tr>
-                <td class="muted">In current state</td>
-                <td>{{ device.status_changed_at | since }}{% if device.fail_streak %}
-                    <span class="badge pending">misses in a row: {{ device.fail_streak }}</span>{% endif %}
-</td>
-            </tr>
-            {% if device.last_error %}
-            <tr><td class="muted">Last error</td><td style="color:var(--err)">{{ device.last_error | t }}</td></tr>
-            {% endif %}
-            {# Ping answers whether the site is online; API access is a separate
-               concern. A live router may be unreachable over the API because
-               of its link, tunnel, or disabled service. Keep these states
-               separate so a reachable device is not marked offline. #}
-            <tr>
-                <td class="muted">API control</td>
-                <td>
-                    {% if device.api_ok %}
-                        <span class="badge online"><span class="led"></span>controlled by panel</span>
-                    {% elif device.api_ok is not none %}
-                        <span class="badge pending"><span class="led"></span>API is not responding</span>
-                        <span class="small muted">
-                            {% if device.status == 'online' %}
-                                the site responds, but commands cannot reach it:
-                                check the link, tunnel, or router service
+        </div>
+        {% if device.temperature %}
+        <div class="device-resource">
+            <div class="device-resource-label">
+                <span>{{ _("Temperature") }}</span>
+                <strong>{{ device.temperature }} °C</strong>
+            </div>
+        </div>
+        {% endif %}
+        {% if device.voltage %}
+        <div class="device-resource">
+            <div class="device-resource-label">
+                <span>{{ _("Voltage") }}</span>
+                <strong>{{ device.voltage }} V</strong>
+            </div>
+        </div>
+        {% endif %}
+    </section>
+</div>
+
+<div class="panel device-access-panel">
+    <h2>{{ _("Access and configuration") }}
+        {% if other_addresses %}
+        <span class="h2-extra muted">{{ _("additional IP addresses: %(p0)s", p0=(other_addresses | length)) }}</span>
+        {% endif %}
+    </h2>
+    <div class="panel-body">
+        <div class="device-access-grid">
+            <section>
+                <h3>{{ _("Network and access") }}</h3>
+                <div class="table-wrap">
+                    <table><tbody>
+                        <tr><td class="muted">{{ _("Management address") }}</td><td class="mono">{{ device.host }}</td></tr>
+                        <tr><td class="muted">{{ _("Other IP addresses") }}</td><td>
+                            {% set address_state = namespace(shown=false) %}
+                            {% for address in other_addresses %}
+                                {% if address_state.shown %}<br>{% endif %}
+                                <span class="mono">{{ address.address }}</span>
+                                {% if address.interface %}<span class="muted"> · {{ address.interface }}</span>{% endif %}
+                                {% set address_state.shown = true %}
+                            {% endfor %}
+                            {% if not address_state.shown %}—{% endif %}
+                        </td></tr>
+                        <tr><td class="muted">{{ _("API port") }}</td><td class="mono">{{ device.api_port }}{% if device.use_ssl %} (SSL){% endif %}</td></tr>
+                        <tr><td class="muted">{{ _("FTP / SSH") }}</td><td class="mono">{{ device.ftp_port }} / {{ device.ssh_port or 22 }}</td></tr>
+                        <tr><td class="muted">{{ _("User") }}</td><td class="mono">{{ device.username }}</td></tr>
+                        <tr><td class="muted">{{ _("Identity") }}</td><td class="mono">{{ device.identity or '—' }}</td></tr>
+                        <tr><td class="muted">{{ _("Added") }}</td><td>{{ device.created_at | dt }}</td></tr>
+                    </tbody></table>
+                </div>
+            </section>
+            <section>
+                <h3>{{ _("Connection status") }}</h3>
+                <div class="table-wrap">
+                    <table><tbody>
+                        <tr><td class="muted">{{ _("Last response") }}</td><td>{{ device.last_seen | dt }}</td></tr>
+                        <tr><td class="muted">{{ _("In current state") }}</td>
+                            <td>{{ device.status_changed_at | since }}
+                                {% if device.fail_streak %}<span class="badge pending">{{ _("misses in a row: %(p0)s", p0=device.fail_streak) }}</span>{% endif %}
+                            </td>
+                        </tr>
+                        {% if device.last_error %}
+                        <tr><td class="muted">{{ _("Last error") }}</td><td class="text-bad">{{ device.last_error | t }}</td></tr>
+                        {% endif %}
+                        <tr><td class="muted">{{ _("API control") }}</td><td>
+                            {% if device.api_ok %}
+                                <span class="badge online"><span class="led"></span>{{ _("controlled by panel") }}</span>
+                            {% elif device.api_ok is not none %}
+                                <span class="badge pending"><span class="led"></span>{{ _("API is not responding") }}</span>
+                                <span class="small muted">
+                                    {% if device.status == 'online' %}
+                                        {{ _("the site responds, but commands cannot reach it: check the link, tunnel, or router service") }}
+                                    {% else %}
+                                        {{ _("the site is also unreachable") }}
+                                    {% endif %}
+                                </span>
+                            {% else %}<span class="muted">—</span>{% endif %}
+                            {% if device.api_seen %}<span class="small muted">· {{ _("last response") }} {{ device.api_seen | dt_short }}</span>{% endif %}
+                        </td></tr>
+                        {% if device.icmp_at %}
+                        <tr><td class="muted">{{ _("Ping check") }}</td><td>
+                            {% if device.icmp_ok %}
+                                <span class="badge online"><span class="led"></span>{{ _("host responds") }}</span>
                             {% else %}
-                                the site is also unreachable
+                                <span class="badge offline"><span class="led"></span>{{ _("host is not responding") }}</span>
                             {% endif %}
-                        </span>
+                            <span class="small muted">· {{ device.icmp_at | dt_short }}</span>
+                        </td></tr>
+                        {% endif %}
+                    </tbody></table>
+                </div>
+                {% if wg_connections or not can_view_wireguard %}
+                <h3>{{ _("VPN") }}</h3>
+                    {% if can_view_wireguard %}
+                    <div class="table-wrap">
+                        <table class="device-vpn-table">
+                            <thead>
+                                <tr>
+                                    <th>{{ _("Interface") }}</th>
+                                    <th>{{ _("Peer") }}</th>
+                                    <th>{{ _("Status") }}</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                        {% for connection in wg_connections %}
+                            <tr>
+                                <td class="mono">{{ connection.interface }}</td>
+                                <td>
+                                    <a href="{{ connection.url }}">{{ connection.peer_name }}</a>
+                                    {% if connection.server_name %}<div class="small muted">{{ connection.server_name }}</div>{% endif %}
+                                </td>
+                                <td class="nowrap">
+                                    {% set psk_label = _("Uses a pre-shared key (PSK)") %}
+                                    <span class="badge {% if connection.disabled %}offline{% elif connection.connected %}online{% else %}pending{% endif %}">
+                                        {% if connection.disabled %}{{ _("disabled") }}
+                                        {% elif connection.connected %}{{ _("connected") }}
+                                        {% else %}{{ _("not connected") }}{% endif %}
+                                        {% if connection.uses_psk %}{{ psk_indicator(psk_label) }}{% endif %}
+                                    </span>
+                                </td>
+                            </tr>
+                        {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
                     {% else %}
-                        <span class="muted">—</span>
+                <div class="device-summary-value muted">{{ _("Not available to this account") }}</div>
                     {% endif %}
-                    {% if device.api_seen %}
-                        <span class="small muted">· last response {{ device.api_seen | dt_short }}</span>
-                    {% endif %}
-                </td>
-            </tr>
-            {% if device.icmp_at %}
-            <tr>
-                <td class="muted">Ping check</td>
-                <td>
-                    {% if device.icmp_ok %}
-                        <span class="badge online"><span class="led"></span>host responds</span>
-                    {% else %}
-                        <span class="badge offline"><span class="led"></span>host is not responding</span>
-                    {% endif %}
-                    <span class="small muted">· {{ device.icmp_at | dt_short }}</span>
-                </td>
-            </tr>
-            {% endif %}
-            <tr><td class="muted">Added</td><td>{{ device.created_at | dt }}</td></tr>
-            </tbody>
-        </table>
+                {% endif %}
+            </section>
+        </div>
     </div>
 </div>
 
-<div class="panel">
+<div class="panel device-clients-panel">
     <h2>Clients
         {% if clients_total > clients | length %}
-            <span class="h2-extra muted">showing {{ clients | length }} of {{ clients_total }}</span>
+            <span class="h2-extra muted">{{ _("showing %(p0)s of %(p1)s", p0=(clients | length), p1=clients_total) }}</span>
         {% elif clients %}
-            <span class="h2-extra muted">total {{ clients | length }}</span>
+            <span class="h2-extra muted">{{ _("total %(p0)s", p0=clients_total) }}</span>
         {% endif %}
         {% if clients %}
-            <span class="h2-extra"><a href="/clients?device_id={{ device.id }}">search and labels</a></span>
+            <span class="h2-extra"><a href="/clients?device_id={{ device.id }}">{{ _("View all clients") }}</a></span>
         {% endif %}
     </h2>
     {% if clients %}
-    {# Scroll the list inside the panel rather than truncating it; guest Wi-Fi
-       sites can have many clients. Cap its height so the neighboring panel
-       stays in view. #}
-    <div class="table-wrap scroll-list">
-        <table>
+    <div class="table-wrap device-clients-wrap">
+        <table class="device-clients">
+            <thead>
+                <tr>
+                    <th>{{ _("Client") }}</th>
+                    <th>{{ _("IP address") }}</th>
+                    <th>{{ _("Connection") }}</th>
+                    <th>{{ _("Port") }}</th>
+                </tr>
+            </thead>
             <tbody>
             {% for c in clients %}
                 <tr>
@@ -348,24 +385,27 @@
                         {# Use the same name priority as the Clients page:
                            panel label, router comment, then device hostname. #}
                         {% set title = c.label or c.comment or c.hostname %}
-                         {% if title %}<strong>{{ title }}</strong>{% endif %}
-                         {% if not c.dynamic %}<span class="badge" title="The address is reserved for this MAC">reserved</span>{% endif %}
-                        {% if c.vendor %}<div class="small muted">{{ c.vendor | t }}</div>{% endif %}
+                        {% if title %}<strong>{{ title }}</strong>{% endif %}
                         <div class="mono small muted">{{ c.mac }}</div>
                     </td>
                     <td class="mono nowrap">{{ c.ip or '—' }}</td>
                     <td class="nowrap small">
                         {% if c.link == 'wireless' %}
-                             <span class="badge air">wireless</span>
-                             {% if c.signal %}<div class="small muted">{{ c.signal }} dBm</div>{% endif %}
+                            <span class="badge air">{{ _("wireless") }}</span>
+                            {% if c.signal_details.dbm %}
+                            <div class="client-signal signal-{{ c.signal_details.quality }}"
+                                 title="{% if c.signal_details.rate %}{{ _('Transmit rate %(p0)s', p0=c.signal_details.rate) }}{% else %}{{ _('Signal strength') }}{% endif %}">
+                                {{ c.signal_details.dbm }} dBm
+                                <span class="sr-only">{{ _(c.signal_details.quality | capitalize) }}</span>
+                            </div>
+                            {% else %}
+                            <div class="small muted">—</div>
+                            {% endif %}
                         {% else %}
-                            <span class="badge">wired</span>
+                            <span class="muted">—</span>
                         {% endif %}
                     </td>
                     <td class="mono nowrap small">{{ c.port or '—' }}</td>
-                    <td class="nowrap small muted">
-                        {{ c.last_seen | since }}
-                    </td>
                 </tr>
             {% endfor %}
             </tbody>
@@ -379,8 +419,6 @@
         </div>
     </div>
     {% endif %}
-</div>
-
 </div>
 
 <!-- --------------------------------------------------------------- charts -->
@@ -686,6 +724,7 @@
 </div>
 
 <!-- ---------------------------------------------------------------- timeline -->
+<div class="grid cols-2 device-history-backups">
 <div class="panel device-timeline">
     <h2>Timeline <span class="h2-extra muted">statuses, operations, and backups</span></h2>
     {% if timeline %}
@@ -725,9 +764,8 @@
     {% endif %}
 </div>
 
-<div class="grid cols-2">
     <!-- --------------------------------------------------------- backups -->
-    <div class="panel">
+    <div class="panel device-backups">
         <h2>Backups</h2>
         {% if backups %}
         <div class="table-wrap">
@@ -767,6 +805,7 @@
         <div class="empty">No backups yet</div>
         {% endif %}
     </div>
+</div>
 
 </div>
 

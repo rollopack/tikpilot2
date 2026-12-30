@@ -62,6 +62,22 @@ WIRED = "wired"
 WIRELESS = "wireless"
 
 
+def parse_signal_strength(value: Any) -> dict[str, str | None]:
+    """Split RouterOS signal strength from its optional transmit rate."""
+    match = re.fullmatch(
+        r"\s*(-?\d+(?:\.\d+)?)\s*(?:@\s*([^\s]+))?\s*(?:dBm)?\s*",
+        str(value or ""),
+        re.IGNORECASE,
+    )
+    if not match:
+        return {"dbm": None, "rate": "", "quality": "unknown"}
+
+    dbm_value = float(match.group(1))
+    quality = "good" if dbm_value >= -60 else "fair" if dbm_value >= -70 else "weak"
+    dbm = f"{dbm_value:g}"
+    return {"dbm": dbm, "rate": match.group(2) or "", "quality": quality}
+
+
 def normalize_mac(value: Any) -> str:
     """
     MAC к единому виду `aa:bb:cc:dd:ee:ff`.

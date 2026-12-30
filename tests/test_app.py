@@ -4568,7 +4568,10 @@ def test_device_detail_returns_to_filtered_device_list(client, router):
 
     assert f'href="/devices/{device_id}?return_to={encoded_return_to}"' in rows
     assert f'href="{return_to}"' in unescape(detail)
-    assert 'href="/devices">Back to list</a>' in unescape(unsafe_detail)
+    unsafe_detail = unescape(unsafe_detail)
+    assert 'class="btn device-back" href="/devices">' in unsafe_detail
+    assert '<svg class="button-icon"' in unsafe_detail
+    assert "Back to list</span>" in unescape(unsafe_detail)
 
 
 def test_device_detail_preserves_explicit_any_status_filter(client, router):
@@ -4607,24 +4610,26 @@ def test_device_detail_shows_public_ip_only_when_available(client, router):
     device_id = _add_device(client, router, "detail-public-ip")
 
     missing = client.get(f"/devices/{device_id}").text
-    assert '<td class="muted">Public IP</td>' not in missing
+    internet_card = missing.split("<h2>Internet</h2>", 1)[1].split("</section>", 1)[0]
+    assert "91.79.217.182" not in internet_card
 
     execute(
         "UPDATE devices SET public_ip=?, public_ip_at=? WHERE id=?",
         ("91.79.217.182", "2026-01-02T03:04:05+00:00", device_id),
     )
     available = client.get(f"/devices/{device_id}").text
+    internet_card = available.split("<h2>Internet</h2>", 1)[1].split("</section>", 1)[0]
 
-    assert '<td class="muted">Public IP</td>' in available
-    assert "91.79.217.182" in available
+    assert "91.79.217.182" in internet_card
+    assert "Last detected" in internet_card
 
 
-@pytest.mark.parametrize(("interface_address", "expected_badges"), [
-    ("91.79.217.182/24", 1),
-    ("192.168.1.1/24", 0),
+@pytest.mark.parametrize("interface_address", [
+    "91.79.217.182/24",
+    "192.168.1.1/24",
 ])
-def test_device_detail_marks_other_address_only_when_it_matches_public_ip(
-        client, router, interface_address, expected_badges):
+def test_device_detail_keeps_public_ip_with_interface_in_other_addresses(
+        client, router, interface_address):
     from app.database import execute
 
     device_id = _add_device(client, router, "detail-public-ip-match")
@@ -4637,12 +4642,12 @@ def test_device_detail_marks_other_address_only_when_it_matches_public_ip(
     )
 
     page = client.get(f"/devices/{device_id}").text
-    other_addresses = page.split(
-        '<td class="muted">Other IP addresses</td>', 1)[1].split("</tr>", 1)[0]
+    access_details = page.split('<div class="panel device-access-panel">', 1)[1].split(
+        '<div class="panel device-clients-panel">', 1)[0]
 
-    assert other_addresses.count('<span class="badge">Public IP</span>') == expected_badges
-    if expected_badges:
-        assert "91.79.217.182/24" in other_addresses
+    assert interface_address in access_details
+    assert "ether1" in access_details
+    assert "91.79.217.182" in page.split("<h2>Internet</h2>", 1)[1].split("</section>", 1)[0]
 
 
 def test_device_detail_shows_enabled_secondary_router_addresses(client, router):
@@ -4672,45 +4677,28 @@ def test_device_detail_groups_connection_details(client, router):
     execute(
         "UPDATE devices SET ros_version=?,latest_version=?,update_channel=?,"
         "update_status=?,board_name=?,architecture=?,ftp_port=?,ssh_port=?,"
-        "cpu_load=?,free_memory=? WHERE id=?",
+        "cpu_load=?,free_memory=?,total_memory=?,temperature=?,voltage=? WHERE id=?",
         ("7.14.3", "7.15.1", "stable", "New version is available",
-         "CCR2004", "arm64", 2121, 2222, 37, 1234567, device_id),
+         "CCR2004", "arm64", 2121, 2222, 37, "1.2 MiB", 2 * 1024 ** 2,
+         "42", "24.1", device_id),
     )
 
     page = client.get(f"/devices/{device_id}").text
-    details = page.split("<h2>Connection details</h2>", 1)[1].split("</table>", 1)[0]
-    rows = re.findall(r"<tr>(.*?)</tr>", details, re.S)
+    access = page.split('<div class="panel device-access-panel">', 1)[1].split(
+        '<div class="panel device-clients-panel">', 1)[0]
+    software = page.split("<h2>Software</h2>", 1)[1].split("</section>", 1)[0]
+    device_card = page.split("<h2>Device</h2>", 1)[1].split("</section>", 1)[0]
+    resources = page.split("<h2>Resources</h2>", 1)[1].split("</section>", 1)[0]
 
-    def row_with_label(label):
-        return next(row for row in rows if f'<td class="muted">{label}</td>' in row)
-
-    routeros = row_with_label("RouterOS")
-    ftp_ssh = row_with_label("FTP / SSH")
-    cpu_memory = row_with_label("CPU / memory")
-
-    assert "7.14.3" in routeros
-    assert "stable" in routeros
-    assert "7.15.1" in routeros
-    assert "2121" in ftp_ssh and "2222" in ftp_ssh
-    assert "37" in cpu_memory and "1234567" in cpu_memory
-    assert not any(
-        '<td class="muted">Password</td>' in row
-        or '<td class="muted">FTP port</td>' in row
-        or '<td class="muted">SSH port</td>' in row
-        or '<td class="muted">CPU load</td>' in row
-        or '<td class="muted">Free memory</td>' in row
-        or '<td class="muted">Updates</td>' in row
-        or '<td class="muted">Architecture</td>' in row
-        for row in rows
-    )
-    model_card = re.search(
-        r'<div class="stat">\s*<div class="label">Model</div>(.*?)'
-        r'</div>\s*<div class="stat">',
-        page,
-        re.S,
-    ).group(1)
-    assert "Architecture" in model_card and "arm64" in model_card
-    assert "••••••••" not in details
+    assert "7.14.3" in software and "stable" in software and "7.15.1" in software
+    assert "2121" in access and "2222" in access
+    assert "37%" in resources
+    assert re.search(r"0\.8\s*MiB\s*/\s*2\.0\s*MiB", resources)
+    assert "Architecture" in device_card and "arm64" in device_card
+    assert "CCR2004" in device_card and "Architecture" not in access
+    assert "Temperature" in resources and "42 °C" in resources
+    assert "Voltage" in resources and "24.1 V" in resources
+    assert "••••••••" not in access
 
 
 def test_device_detail_links_managed_wireguard_peer_with_search_prefilled(client, router):
@@ -4728,15 +4716,18 @@ def test_device_detail_links_managed_wireguard_peer_with_search_prefilled(client
     _run_and_wait(client, "check", [server_id], {})
 
     page = client.get(f"/devices/{device_id}").text
-    wireguard_row = unescape(page).split(
-        '<td class="muted">WireGuard</td>', 1)[1].split("</tr>", 1)[0]
-    assert wireguard_row.index("wg-hub") < wireguard_row.index("Branch router")
-    assert wireguard_row.index("Branch router") < wireguard_row.index("not connected")
+    connection_section = unescape(page).split(
+        "<h3>Connection status</h3>", 1)[1].split("</section>", 1)[0]
+    assert '<table class="device-vpn-table">' in connection_section
+    assert connection_section.index("<h3>VPN</h3>") < connection_section.index("wg-hub")
+    assert connection_section.index("wg-hub") < connection_section.index("Branch router")
+    assert connection_section.index("Branch router") < connection_section.index("not connected")
     assert re.search(
-        r'<span class="badge pending">not connected<span class="wg-peer-psk-indicator"',
-        wireguard_row,
+        r'<span class="badge pending">\s*not connected\s*<span class="wg-peer-psk-indicator"',
+        connection_section,
     )
-    assert 'aria-label="Uses a pre-shared key (PSK)"' in wireguard_row
+    assert 'aria-label="Uses a pre-shared key (PSK)"' in connection_section
+    assert "<h2>VPN</h2>" not in unescape(page)
     assert "sensitive-detail-peer-key" not in page
     assert (
         f'href="/wireguard/peers?device_id={server_id}&interface=wg-hub&q={target_ip}"'
@@ -4764,10 +4755,11 @@ def test_device_detail_does_not_show_psk_indicator_without_psk(client, router):
     _run_and_wait(client, "check", [server_id], {})
 
     page = client.get(f"/devices/{device_id}").text
-    wireguard_row = unescape(page).split(
-        '<td class="muted">WireGuard</td>', 1)[1].split("</tr>", 1)[0]
-    assert "Plain branch" in wireguard_row
-    assert "wg-peer-psk-indicator" not in wireguard_row
+    connection_section = unescape(page).split(
+        "<h3>Connection status</h3>", 1)[1].split("</section>", 1)[0]
+    assert '<table class="device-vpn-table">' in connection_section
+    assert "Plain branch" in connection_section
+    assert "wg-peer-psk-indicator" not in connection_section
 
 
 def test_device_detail_does_not_print_fallback_name_for_unnamed_client(client, router):
@@ -4783,7 +4775,7 @@ def test_device_detail_does_not_print_fallback_name_for_unnamed_client(client, r
     )
 
     page = client.get(f"/devices/{device_id}").text
-    clients_section = page.split("<h2>Clients", 1)[1].split("</div>\n\n</div>", 1)[0]
+    clients_section = page.split('class="device-clients"', 1)[1].split("</table>", 1)[0]
     client_row = next(row for row in clients_section.split("</tr>") if mac in row)
 
     assert "<strong>" not in client_row
@@ -4802,7 +4794,7 @@ def test_device_detail_client_rows_omit_first_seen(client, router):
     )
 
     page = client.get(f"/devices/{device_id}").text
-    clients_section = page.split("<h2>Clients", 1)[1].split("</div>\n\n</div>", 1)[0]
+    clients_section = page.split('class="device-clients"', 1)[1].split("</table>", 1)[0]
     assert "aa:bb:cc:dd:ee:01" in clients_section
     assert "first seen" not in clients_section
 
@@ -6992,7 +6984,7 @@ def test_device_card_shows_who_is_behind_the_site(client, router):
         (device_id, "10:60:4b:8d:d9:92", "URSUS10-PC", "192.168.101.252",
          "ether2", "Hewlett Packard", now, now))
 
-    # Много клиентов: список не обрезается, а прокручивается
+    # All loaded clients remain available in the panel's scrollable list.
     for index in range(30):
         execute(
             "INSERT INTO clients (device_id, mac, hostname, ip, port, link,"
@@ -7005,8 +6997,10 @@ def test_device_card_shows_who_is_behind_the_site(client, router):
     assert "192.168.101.252" in page
     assert "ether2" in page
     assert "/clients?device_id=%d" % device_id in page, "нет ссылки на полный список"
-    assert "scroll-list" in page, "список не прокручивается"
-    assert "клиент-29" in page, "список обрезан вместо прокрутки"
+    client_table = page.split('class="device-clients"', 1)[1].split("</table>", 1)[0]
+    assert client_table.split("<tbody>", 1)[1].count("<tr>") == 31
+    assert "total 31" in page
+    assert "клиент-29" in page
 
     # Без права на раздел «Клиенты» списка нет
     _make_user(client, "без-клиентов", ["devices.view"], scope_all=True)
