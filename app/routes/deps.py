@@ -1,5 +1,5 @@
 """
-Общие зависимости роутов: шаблоны, фильтры Jinja2 и вспомогательные функции.
+Shared route dependencies: templates, Jinja2 filters, and helper functions.
 """
 
 from __future__ import annotations
@@ -20,13 +20,13 @@ from ..inventory import poe_state
 
 templates = Jinja2Templates(directory=str(BASE_DIR / "templates"))
 
-# Расширение само оборачивает русский текст шаблонов вызовами `_()`.
-# Подключать нужно до первой компиляции — то есть прямо здесь.
+# The extension wraps source-language template text in `_()` automatically.
+# Register it here, before any template is compiled.
 templates.env.add_extension(i18n.TranslateExtension)
 i18n.load_catalogs()
 
 
-# ------------------------------------------------------------------ фильтры
+# ------------------------------------------------------------------- filters
 def dt_local(value: str | None) -> str:
     """Format a UTC database timestamp as local date and time."""
     if not value:
@@ -76,7 +76,7 @@ def log_time(value: str | None) -> str:
 
 @pass_context
 def human_size(ctx: Any, value: Any) -> str:
-    """Байты → КиБ/МиБ."""
+    """Format a byte count as KiB, MiB, or a larger unit."""
     try:
         num = float(value)
     except (TypeError, ValueError):
@@ -91,7 +91,7 @@ def human_size(ctx: Any, value: Any) -> str:
 
 @pass_context
 def since(ctx: Any, value: str | None) -> str:
-    """Сколько времени прошло с момента в БД: «5 мин», «2 ч 13 мин», «3 дн 4 ч»."""
+    """Format the time elapsed since a database timestamp."""
     if not value:
         return "—"
     try:
@@ -104,10 +104,10 @@ def since(ctx: Any, value: str | None) -> str:
 
 def _duration(seconds: Any, lang: str = i18n.SOURCE_LANG) -> str:
     """
-    Секунды → человекочитаемая длительность.
+    Format seconds as a readable duration.
 
-    Сокращения единиц переводятся отдельными строками: в английском это
-    «d», «h», «min», «s», и склеивать их с числом на стороне шаблона нельзя.
+    Unit abbreviations are translated separately (for example, "d", "h",
+    "min", and "s" in English), so templates must not concatenate them.
     """
     try:
         total = max(0, int(seconds))
@@ -131,16 +131,16 @@ def _duration(seconds: Any, lang: str = i18n.SOURCE_LANG) -> str:
 
 @pass_context
 def duration(ctx: Any, seconds: Any) -> str:
-    """Фильтр длительности — язык берётся из контекста страницы."""
+    """Format a duration using the current page language."""
     return _duration(seconds, ctx.get("lang", i18n.SOURCE_LANG))
 
 
 def sort_version(value: Any) -> int:
     """
-    Числовой ключ сортировки для версии RouterOS.
+    Build a numeric sort key for a RouterOS version.
 
-    Как текст версии сортируются неправильно: «7.9» оказывается больше «7.21».
-    Превращаем в одно число: 7.21.5 → 7·10⁶ + 21·10³ + 5.
+    Text sorting puts "7.9" after "7.21". Convert the parts into one number:
+    7.21.5 → 7·10⁶ + 21·10³ + 5.
     """
     from ..mikrotik import parse_version
 
@@ -150,7 +150,7 @@ def sort_version(value: Any) -> int:
 
 def uptime_seconds(value: Any) -> int:
     """
-    Uptime RouterOS («3w2d10:15:42») → секунды, чтобы сортировка была осмысленной.
+    Convert RouterOS uptime (for example, "3w2d10:15:42") to seconds.
     """
     text = str(value or "").strip()
     if not text:
@@ -161,7 +161,7 @@ def uptime_seconds(value: Any) -> int:
     for number, unit in re.findall(r"(\d+)([wdhms])", text):
         total += int(number) * units[unit]
 
-    # Хвост вида «10:15:42» — часы, минуты, секунды
+    # RouterOS may encode the remainder as hours, minutes, and seconds.
     clock = re.search(r"(\d+):(\d+):(\d+)$", text)
     if clock:
         h, m, s = (int(g) for g in clock.groups())
@@ -169,8 +169,22 @@ def uptime_seconds(value: Any) -> int:
     return total
 
 
+def _uptime_unit(count: int, singular: str, plural: str, lang: str) -> str:
+    unit = i18n.plural(count, (singular, plural), lang)
+    return f"{count} {unit}"
+
+
+def _join_uptime_parts(parts: list[str], lang: str) -> str:
+    if len(parts) < 2:
+        return " ".join(parts)
+    leading = ", ".join(parts[:-1])
+    return i18n.translate(
+        "%(p0)s and %(p1)s", lang, p0=leading, p1=parts[-1]
+    )
+
+
 def format_uptime(value: Any, lang: str = i18n.SOURCE_LANG) -> str:
-    """RouterOS uptime → compatta durata leggibile con unità tradotte."""
+    """Format RouterOS uptime with precision based on the total duration."""
     text = str(value or "").strip()
     if not text:
         return "—"
@@ -179,44 +193,47 @@ def format_uptime(value: Any, lang: str = i18n.SOURCE_LANG) -> str:
     if total == 0 and not re.fullmatch(r"(?:\d+[wdhms])*(?:\d+:\d+:\d+)?", text):
         return text
 
-    weeks, remainder = divmod(total, 604800)
-    days, remainder = divmod(remainder, 86400)
-    hours, remainder = divmod(remainder, 3600)
-    minutes, seconds = divmod(remainder, 60)
-
     parts = []
-    if weeks:
-        parts.append(f"{weeks} {i18n.translate('w', lang)}")
-    if days:
-        parts.append(f"{days} {i18n.translate('d', lang)}")
-    if hours:
-        parts.append(f"{hours}{i18n.translate('h', lang)}")
-    if minutes:
-        parts.append(f"{minutes}{i18n.translate('min', lang)}")
-    if seconds or not parts:
-        parts.append(f"{seconds}{i18n.translate('s', lang)}")
-    return " ".join(parts)
+    if total >= 7 * 86400:
+        days = total // 86400
+        parts.append(_uptime_unit(days, "day", "days", lang))
+    elif total >= 86400:
+        days, remainder = divmod(total, 86400)
+        hours = remainder // 3600
+        parts.append(_uptime_unit(days, "day", "days", lang))
+        if hours:
+            parts.append(_uptime_unit(hours, "hour", "hours", lang))
+    else:
+        hours, remainder = divmod(total, 3600)
+        minutes, seconds = divmod(remainder, 60)
+        if hours:
+            parts.append(_uptime_unit(hours, "hour", "hours", lang))
+        if minutes:
+            parts.append(_uptime_unit(minutes, "minute", "minutes", lang))
+        if total < 60:
+            parts.append(_uptime_unit(seconds, "second", "seconds", lang))
+
+    return _join_uptime_parts(parts, lang)
 
 
 @pass_context
 def uptime_display(ctx: Any, value: Any) -> str:
-    """Шаблонный фильтр форматирования uptime на языке текущей страницы."""
+    """Format uptime for a template using the current page language."""
     return format_uptime(value, ctx.get("lang", i18n.SOURCE_LANG))
 
 
 def status_rank(value: Any) -> int:
-    """Порядок статусов при сортировке: сначала проблемные."""
+    """Return a sort rank that places problematic statuses first."""
     return {"offline": 0, "unknown": 1, "online": 2}.get(str(value or ""), 3)
 
 
 @pass_context
 def plural(ctx: Any, count: Any, one: str, few: str, many: str) -> str:
     """
-    Выбрать форму слова по числу: 1 измерение, 2 измерения, 5 измерений.
+    Choose the word form for a number, such as 1, 2, or 5 measurements.
 
-    Без этого в интерфейсе появляется «3 устройств» и «1 замеров» —
-    мелочь, но бросается в глаза на каждой странице. Язык берётся из
-    контекста страницы: в английском форм две, а не три.
+    The page language comes from the template context. English uses two forms
+    rather than three.
     """
     return i18n.plural(count, (one, few, many), ctx.get("lang", i18n.SOURCE_LANG))
 
@@ -224,14 +241,13 @@ def plural(ctx: Any, count: Any, one: str, few: str, many: str) -> str:
 @pass_context
 def gettext(ctx: Any, msgid: str, **params: Any) -> Any:
     """
-    Перевод строки шаблона. Вызовы расставляет `i18n.TranslateExtension`,
-    руками писать `_()` в шаблонах не нужно.
+    Translate a template string. `i18n.TranslateExtension` inserts the calls,
+    so templates do not need to write `_()` manually.
 
-    Фраза может содержать теги оформления — `<code>`, `<strong>` и подобные
-    попадают внутрь ключа целиком, иначе перевести её нельзя. Такой результат
-    отдаётся как готовая разметка, поэтому подставляемые значения (имена
-    устройств, адреса) экранируются вручную: имя вида `<script>` не должно
-    превращаться в исполняемый код.
+    Formatting tags such as `<code>` and `<strong>` are part of the message
+    key. The result is trusted markup, so interpolated values (device names or
+    addresses) must be escaped to prevent input such as `<script>` from
+    becoming executable.
     """
     lang = ctx.get("lang", i18n.SOURCE_LANG)
     if "<" in msgid:
@@ -243,13 +259,13 @@ def gettext(ctx: Any, msgid: str, **params: Any) -> Any:
 @pass_context
 def translate_value(ctx: Any, value: Any) -> str:
     """
-    Фильтр `| t` — для строк, пришедших из Python: названий действий,
-    сообщений об ошибках, результатов задач.
+    The `| t` filter translates strings supplied by Python, such as action
+    names, error messages, and task results.
 
-    Автоматическая пометка их не видит: в шаблоне это выражение, а не текст.
-    Сообщения об ошибках вдобавок хранятся в базе по-русски, и перевод при
-    показе — единственный способ, при котором старые записи в истории тоже
-    становятся читаемыми на другом языке.
+    Automatic marking cannot see these strings because templates contain an
+    expression rather than the text itself. Error messages are also stored in
+    the database in Russian, so translating on display keeps older history
+    readable in other languages.
     """
     if not isinstance(value, str) or not value:
         return value
@@ -342,10 +358,10 @@ def translate_audit_details(ctx: Any, value: Any, action_name: Any) -> str:
 @pass_context
 def can(ctx: Any, permission: str) -> bool:
     """
-    Проверка права прямо в шаблоне: `{% if can("devices.edit") %}`.
+    Check permissions in templates, for example `{% if can("devices.edit") %}`.
 
-    Нужна только чтобы не показывать заведомо недоступные кнопки. Настоящая
-    проверка стоит на сервере в самом роуте.
+    This only hides buttons the user cannot use. The route still performs the
+    actual server-side permission check.
     """
     from .. import permissions
 
@@ -363,7 +379,7 @@ templates.env.filters["uptime_display"] = uptime_display
 templates.env.filters["status_rank"] = status_rank
 templates.env.filters["dt"] = dt_local
 def operator_color(name: str) -> str:
-    """Цвет метки оператора для шаблона. Пусто у незнакомых."""
+    """Return an operator badge color, or an empty value for unknown names."""
     from .. import operator
 
     return operator.color_of(str(name or ""))
@@ -388,20 +404,19 @@ def model_alias(model: str) -> str:
 templates.env.filters["model_alias"] = model_alias
 
 
-# ------------------------------------------------------------------- язык
+# ------------------------------------------------------------------ language
 LANG_COOKIE = "tikpilot_lang"
 
 
 def resolve_lang(request: Request | None, user: dict[str, Any] | None = None) -> str:
     """
-    Определить язык страницы.
+    Resolve the page language.
 
-    Порядок: сохранённый выбор администратора → cookie (нужна на странице
-    входа, где пользователя ещё нет) → `DEFAULT_LANG` из .env.
+    Order: the administrator's saved choice, then the cookie (needed on the
+    login page before a user exists), then `DEFAULT_LANG` from `.env`.
 
-    Язык браузера намеренно не учитывается: панель обычно открывают
-    в браузере с системным языком, который к предпочтениям в работе
-    отношения не имеет.
+    The browser language is intentionally ignored: the panel is usually opened
+    on a workstation whose system language does not reflect work preferences.
     """
     if user and user.get("id"):
         row = query_one("SELECT lang FROM users WHERE id = ?", (user["id"],))
@@ -418,13 +433,13 @@ def resolve_lang(request: Request | None, user: dict[str, Any] | None = None) ->
     return i18n.normalize_lang(settings.default_lang)
 
 
-# --------------------------------------------------------------- контекст
+# ------------------------------------------------------------------ context
 def base_context(
     user: dict[str, Any],
     request: Request | None = None,
     **extra: Any,
 ) -> dict[str, Any]:
-    """Контекст, общий для всех страниц (шапка, счётчики, активный раздел)."""
+    """Build context shared by all pages (header, counters, active section)."""
     from .. import __version__, demo
     from ..config import settings
 
@@ -437,12 +452,11 @@ def base_context(
         f"SELECT COUNT(*) AS c FROM devices d WHERE enabled=1 AND status='offline'{where}",
         tuple(scope_params),
     )
-    # Счётчика сработавших порогов в меню нет. Он там был и оказался
-    # лишним: рядом с числом упавших точек два числа читались как одно,
-    # а на парке, где правило одно и про недоступность, второе число
-    # просто повторяло первое получасом позже. Горящее видно первым
-    # блоком на самой странице мониторинга, а запрос на каждой странице
-    # панели ради этого больше не делается.
+    # Do not add an alert counter to the menu: beside the offline count, the
+    # two numbers looked like one value. On sites with a single reachability
+    # rule, it also duplicated the offline count from the previous interval.
+    # Active alerts are already shown at the top of the monitoring page, so
+    # there is no need to query them on every panel page.
 
     ctx: dict[str, Any] = {
         "user": user,
@@ -454,8 +468,7 @@ def base_context(
         "lang": lang,
         "languages": i18n.available_languages(),
         "js_i18n": i18n.js_catalog(lang),
-        # Плашка в меню: включённый режим витрины должен быть виден,
-        # иначе панель однажды встретит чужими именами и непонятно почему
+        # Make demo mode visible in the menu so unexpected names are explained.
         "demo_on": demo.enabled(request) if request is not None else False,
         "demo_hours": demo.HOURS,
         "active": "",
@@ -466,7 +479,7 @@ def base_context(
 
 def render(name: str, request: Request, user: dict[str, Any],
            status_code: int = 200, **extra: Any):
-    """Короткая обёртка над TemplateResponse."""
+    """Small wrapper around TemplateResponse."""
     return templates.TemplateResponse(
         request, name, base_context(user, request, **extra), status_code=status_code
     )
@@ -474,10 +487,10 @@ def render(name: str, request: Request, user: dict[str, Any],
 
 def render_partial(name: str, request: Request, user: dict[str, Any] | None = None, **extra: Any):
     """
-    Отрисовать фрагмент страницы (кусок таблицы, карту, ленту событий).
+    Render a page fragment, such as a table section, map, or event feed.
 
-    Полный контекст фрагменту не нужен, но язык нужен обязательно: иначе
-    страница будет английской, а подгруженные в неё строки — русскими.
+    A fragment does not need the full context, but it must receive the
+    language; otherwise the page and its asynchronously loaded text may differ.
     """
     ctx: dict[str, Any] = {"lang": resolve_lang(request, user)}
     ctx.update(extra)
@@ -485,42 +498,40 @@ def render_partial(name: str, request: Request, user: dict[str, Any] | None = No
 
 
 def form_bool(value: Any) -> int:
-    """Значение чекбокса из формы → 0/1."""
+    """Convert a form checkbox value to 0 or 1."""
     return 1 if str(value).strip().lower() in ("1", "true", "yes", "on", "да") else 0
 
 
-#: Сколько строк на странице. Полсотни это примерно один экран на ноутбуке
-#: и заведомо меньше, чем парк устройств: страница не должна расти вместе
-#: с историей.
+#: Rows per page. Fifty is about one laptop screen and normally less than the
+#: device fleet size, so the page does not grow with history.
 PAGE_SIZE = 50
 
 
 def pager(request: Request, total: int, page: int, per_page: int = PAGE_SIZE) -> dict[str, Any]:
     """
-    Разбивка длинного списка на страницы.
+    Paginate a long list.
 
-    Возвращает всё, что нужно и запросу, и шаблону: смещение для SQL,
-    номера страниц для ссылок и остальные параметры адреса.
+    Return the SQL offset, page numbers for links, and the remaining URL
+    parameters required by the query and template.
 
-    Параметры фильтров переносятся на соседние страницы как есть. Иначе
-    переход на вторую страницу сбрасывал бы поиск, и человек попадал бы
-    не туда, куда шёл.
+    Preserve filter parameters when moving between pages; otherwise the
+    second page would reset the search and show unrelated results.
 
-    Номер страницы приходит из адреса, поэтому загоняется в границы:
-    «page=99999» должно показать последнюю страницу, а не пустоту.
+    Clamp page numbers from the URL so `page=99999` shows the last page rather
+    than an empty result.
     """
     from urllib.parse import urlencode
 
     per_page = max(1, per_page)
-    pages = max(1, -(-total // per_page))     # деление с округлением вверх
+    pages = max(1, -(-total // per_page))     # Ceiling division.
     page = min(max(1, page), pages)
 
     rest = [(key, value) for key, value in request.query_params.multi_items()
             if key != "page"]
     base = urlencode(rest)
 
-    # Показываем края и окно вокруг текущей страницы, между ними пропуск.
-    # Полсотни номеров подряд не помогают никому.
+    # Show the edges and a window around the current page, with gaps between.
+    # Listing dozens of consecutive page numbers is not useful.
     numbers: list[int | None] = []
     for number in range(1, pages + 1):
         if number <= 2 or number > pages - 2 or abs(number - page) <= 2:
