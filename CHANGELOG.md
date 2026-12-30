@@ -2,6 +2,13 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.2 — Clearer device uptimes
+
+### Changed
+
+- Device uptime displays use localized full units, reduce precision for longer
+  durations, and stay consistent in device reports.
+
 ## 1.4.1 — Faster development checks
 
 ### Changed

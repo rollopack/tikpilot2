@@ -15669,6 +15669,22 @@ def test_device_report_renders_for_one_site(client, router):
     assert 'class="sidebar"' not in text
 
 
+def test_device_report_formats_current_uptime(client, router):
+    from app.database import execute
+
+    device_id = _add_device(client, router, "uptime-report")
+    execute(
+        "UPDATE devices SET uptime=? WHERE id=?",
+        ("1w6d2:56:48", device_id),
+    )
+
+    page = client.get(f"/devices/{device_id}/report?hours=24")
+
+    assert page.status_code == 200
+    assert "<td>Uptime</td><td>13 days</td>" in page.text
+    assert "1w6d2:56:48" not in page.text
+
+
 def test_device_report_hides_sites_out_of_scope(client, router):
     """
     Чужая точка не подтверждает даже своё существование.

@@ -198,7 +198,7 @@
             {% if device.operator %}
             <tr><td>Mobile operator</td><td><strong>{{ device.operator }}</strong></td></tr>
             {% endif %}
-            <tr><td>Uptime</td><td>{{ device.uptime or 'no data' }}</td></tr>
+            <tr><td>Uptime</td><td>{{ (device.uptime | uptime_display) if device.uptime else 'no data' }}</td></tr>
             </tbody>
         </table>
     </section>
