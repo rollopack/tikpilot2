@@ -506,8 +506,10 @@ td.mono, .mono { font-family: Consolas, "SF Mono", Menlo, monospace; font-size: 
 /* ================================================================= badges */
 .badge {
     display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 8px; border-radius: var(--radius);
-    font-size: 11px; font-weight: 600; white-space: nowrap;
+    height: 22px; box-sizing: border-box; padding: 0 8px;
+    border-radius: var(--radius);
+    font-size: 11px; font-weight: 600; line-height: 1.2;
+    letter-spacing: normal; text-transform: none; white-space: nowrap;
     background: var(--panel-3); color: var(--text-soft);
     border: 1px solid var(--border);
 }
@@ -1557,37 +1559,97 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 
 .dv-list > div:last-child { border-bottom: 0; }
 
-/* Keep the connection details and device-client panels aligned at the top;
-   otherwise the shorter panel stretches and leaves empty space. */
-/* Place connection details on the left and clients on the right. Let each
-   panel size to its content instead of stretching the shorter one.
-
-   Cap the client panel because a device can have many clients. Beyond the cap,
-   its list scrolls internally. The cap roughly matches the details table, so
-   both panels usually end at the same height. */
-.grid.pair { align-items: start; }
-.grid.pair > .panel {
-    display: flex;
-    flex-direction: column;
-    max-height: 520px;
+/* ======================================================= device detail */
+.device-detail-head { align-items: center; margin-bottom: 12px; }
+.device-heading {
+    display: flex; align-items: flex-start; gap: 14px; min-width: 0;
 }
-/* Keep the heading fixed while the table scrolls. */
-.grid.pair > .panel > h2,
-.grid.pair > .panel > .panel-body { flex: 0 0 auto; }
+.device-heading h1 {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
+}
+.device-meta {
+    display: flex; flex-direction: column; gap: 3px;
+}
+.device-comment { margin-top: 4px; }
+.device-detail-actions { align-items: center; }
+.device-tools { position: relative; }
+.device-tools > summary { list-style: none; cursor: pointer; }
+.device-tools > summary::-webkit-details-marker { display: none; }
+.device-tools-menu {
+    position: absolute; z-index: 20; top: calc(100% + 6px); right: 0;
+    min-width: 170px; padding: 5px;
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: var(--radius); box-shadow: var(--shadow-lg);
+}
+.device-tools-menu .menu-item {
+    display: block; width: 100%; padding: 8px 10px; border: 0;
+    border-radius: 5px; background: transparent; color: var(--text);
+    font: inherit; font-size: 13px; text-align: left; text-decoration: none;
+    cursor: pointer;
+}
+.device-tools-menu .menu-item:hover,
+.device-tools-menu .menu-item:focus-visible { background: var(--panel-3); text-decoration: none; }
 
-/* min-height:0 lets the flex item shrink below its content size so its
-   scrollbar can appear. */
-.grid.pair > .panel > .table-wrap {
-    flex: 1 1 auto;
-    min-height: 0;
-    overflow-y: auto;
+.device-summary-grid { align-items: stretch; margin-bottom: 22px; }
+.device-detail-sections > .panel,
+.device-detail-sections > .grid { margin-bottom: 12px; }
+.device-detail-sections > .grid > .panel { margin-bottom: 0; }
+.device-summary-card {
+    min-width: 0; padding: 14px;
+    border: 1px solid var(--border); border-radius: var(--radius-lg);
+}
+.device-summary-card h2 {
+    margin: 0 0 12px; padding: 0; border: 0; background: none;
+    color: var(--muted); font-size: 13px; font-weight: 700;
+}
+.device-summary-value {
+    display: block; overflow-wrap: anywhere;
+    color: var(--text); font-size: 17px; font-weight: 650; line-height: 1.35;
+}
+.device-summary-note { margin-top: 8px; font-size: 12px; }
+.device-model-label { margin-top: 7px; }
+.device-firmware-status {
+    margin-top: 9px; padding-top: 8px; border-top: 1px solid var(--border);
+}
+.device-back { margin-left: auto; }
+.device-update-button { margin: 6px 0 0 5px; }
+.text-warn { color: var(--warn); }
+.text-ok { color: var(--ok); }
+.device-resource + .device-resource { margin-top: 12px; }
+.device-resource-label { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.device-resource-label strong { font-variant-numeric: tabular-nums; text-align: right; }
+.device-meter {
+    height: 6px; margin-top: 5px; overflow: hidden;
+    background: var(--panel-3); border-radius: 99px;
+}
+.device-meter span { display: block; height: 100%; background: var(--text-soft); border-radius: inherit; }
+
+.device-clients-panel { margin-bottom: 22px; }
+.device-clients-wrap { max-height: 360px; overflow: auto; }
+.device-clients th { top: 0; }
+.device-clients td { padding-top: 8px; padding-bottom: 8px; }
+.client-signal { margin-top: 3px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.signal-good { color: var(--ok); }
+.signal-fair { color: var(--warn); }
+.signal-weak { color: var(--err); }
+.sr-only {
+    position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+    overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0;
 }
 
-/* Keep the height cap when panels stack; otherwise a long client list expands
-   the page. Flex layout is no longer needed. */
+.device-access-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px; }
+.device-access-grid h3 { margin: 4px 0 9px; font-size: 13px; }
+
 @media (max-width: 900px) {
-    .grid.pair > .panel { display: block; max-height: none; }
-    .grid.pair > .panel > .table-wrap { max-height: 420px; }
+    .device-access-grid { grid-template-columns: 1fr; gap: 16px; }
+}
+@media (max-width: 720px) {
+    .device-heading { flex-wrap: wrap; gap: 8px; }
+    .device-detail-head { align-items: flex-start; }
+    .device-detail-actions { width: 100%; }
+    .device-summary-card { padding: 12px; }
+    .device-clients-wrap { overflow: auto; }
+    .device-clients { min-width: 560px; }
 }
 
 /* Showcase-mode label in the sidebar */

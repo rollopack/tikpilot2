@@ -4,17 +4,19 @@ This changelog covers the independent Tikpilot² release line.
 
 ## Unreleased
 
-### Added
-
-- Device details show the public IPv4 reported by RouterOS Cloud when available
-  and mark an exact match among the router's local IP addresses.
-
-## 1.4.2 — Clearer device uptimes
+## 1.4.2 — Device detail dashboard
 
 ### Changed
 
-- Device uptime displays use localized full units, reduce precision for longer
-  durations, and stay consistent in device reports.
+- Reworked details with summary cards and clearer connection sections,
+  covering model, architecture, uptime, and RouterOS/RouterBOOT.
+- Showed the assigned group as a color badge beside device status.
+- Kept all clients in a scrollable list, always showing the MAC, and
+  linked to Clients for details.
+- Moved VPN peers into connection status, hid the section when none were
+  detected, and placed timeline beside backups.
+- Kept RouterOS Cloud's public IP and interface in the address list.
+- Localized uptime with full units and consistent report formatting.
 
 ## 1.4.1 — Faster development checks
 
