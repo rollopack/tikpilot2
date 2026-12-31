@@ -135,6 +135,33 @@ def test_panel_archive_stays_private_and_hidden_until_verification(
     assert [entry["name"] for entry in panelbackup.listing()] == [result.name]
 
 
+def test_panel_archive_documents_environment_fernet_key_restore(
+    monkeypatch, tmp_path,
+):
+    """The archive documents that environment secrets must be restored separately."""
+    import tarfile
+
+    from app import panelbackup
+
+    _configure_panel_archive_paths(monkeypatch, tmp_path, panelbackup)
+    key = panelbackup.settings.data_dir / "fernet.key"
+    key.write_text("synthetic persisted key", encoding="utf-8")
+    monkeypatch.setattr(panelbackup.settings, "fernet_key", "synthetic env key")
+
+    archive_path = panelbackup.build(include_code=False)
+
+    with tarfile.open(archive_path, "r:gz") as archive:
+        root = archive.getnames()[0].split("/")[0]
+        archived_key = archive.extractfile(f"{root}/data/fernet.key")
+        archived_key_bytes = archived_key.read() if archived_key is not None else None
+        readme = archive.extractfile(f"{root}/README.txt").read().decode("utf-8")
+
+    assert archived_key_bytes == b"synthetic persisted key"
+    assert "FERNET_KEY" in readme
+    assert ".env" in readme
+    assert "not included" in readme.lower()
+
+
 def test_panel_archive_excludes_all_device_backup_files_when_disabled(
     monkeypatch, tmp_path,
 ):

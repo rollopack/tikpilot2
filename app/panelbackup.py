@@ -61,10 +61,13 @@ CONTENTS
 
 SENSITIVE ARCHIVE
 
-  The database and encryption key are stored together, so this archive can
-  recover every router password. Treat it as a master key: do not leave it on
-  an unattended USB drive, email it, or store it in the cloud without your own
-  encryption.
+  data/fernet.key is included only when that file exists. The .env file and a
+  FERNET_KEY supplied through the process environment are not included. If the
+  source installation uses that environment variable, preserve its exact value
+  separately and configure it on the restored installation before startup.
+  A different target value overrides the archived file and prevents passwords
+  from being decrypted. Treat the archive and the external key as master-key
+  material: restrict access and encrypt copies kept off the server.
 
 RESTORE WITH DOCKER
 
@@ -104,10 +107,14 @@ CONTENUTO
 
 ARCHIVIO SENSIBILE
 
-  Database e chiave di cifratura sono conservati insieme: questo archivio
-  permette di recuperare tutte le password dei router. Trattalo come una
-  chiave generale: non lasciarlo su una chiavetta incustodita, non inviarlo
-  per email e non salvarlo nel cloud senza cifrarlo.
+  data/fernet.key viene inclusa solo se il file esiste. Il file .env e il
+  valore di FERNET_KEY fornito nell'ambiente del processo non sono inclusi.
+  Se l'installazione di origine usa questa variabile, conserva separatamente
+  il suo valore esatto e configurala nell'installazione ripristinata prima
+  dell'avvio. Un valore diverso nell'ambiente di destinazione prevale sul file
+  nell'archivio e impedisce di decifrare le password. Proteggi archivio e
+  chiave esterna come materiale master: limita l'accesso e cifra le copie
+  conservate fuori dal server.
 
 RIPRISTINO CON DOCKER
 

@@ -50,6 +50,11 @@ site-to-site speed tests. Jobs show per-device results and run within the
 configured worker limit. Devices sharing a router are serialized. Dangerous
 actions require confirmation; some changes support rollback safeguards.
 
+One-off scheduled jobs use the browser's local date and time. The selected
+instant is converted before it is sent to the panel, so the server may use a
+different time zone. A local time skipped by a daylight-saving change is
+rejected; during the repeated hour, the browser's earlier occurrence is used.
+
 RouterOS upgrades first check versions, create the selected backups, download
 packages without rebooting, then install and verify the expected version. Test
 one non-critical device before upgrading a fleet; use batches and pauses for
@@ -74,8 +79,13 @@ before lowering it.
 
 Sensitive RouterOS exports can contain passwords in plaintext and are off by
 default. Enable them only when necessary and restrict access to backup files.
-A panel archive also contains the database and encryption key, so it can expose
-all stored router credentials. Treat it as a credential keyring.
+A panel archive contains the database, device backups when selected, and
+`data/fernet.key` when present. It does not contain `.env` or an
+environment-provided `FERNET_KEY`. If the source installation uses that
+variable, preserve its exact value separately and configure it on the restored
+installation before startup. A different target value overrides the archived
+key and makes router passwords undecryptable. See
+[deployment and recovery](deployment.md#panel-backups-and-troubleshooting).
 
 The Backups page can compare successive text exports and search the latest
 exports across devices. The Monitoring page generates printable availability

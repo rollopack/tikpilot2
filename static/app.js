@@ -274,11 +274,27 @@ function collectActionParams() {
 }
 
 /** Отправить задачу на сервер. */
+function scheduledInstant(value) {
+    const when = new Date(value);
+    const pad = (part) => String(part).padStart(2, '0');
+    const local = `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())}`
+        + `T${pad(when.getHours())}:${pad(when.getMinutes())}`;
+    if (!Number.isFinite(when.getTime()) || local !== value) { return null; }
+    return when.toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
 async function submitAction() {
     const actions = ACTIONS_CACHE || [];
     const name = $('#action-select').value;
     const action = actions.find((a) => a.name === name);
     const target = window.__actionTarget || {};
+    const schedule = ($('#action-schedule') || {}).value || '';
+    const scheduledAt = schedule ? scheduledInstant(schedule) : '';
+
+    if (schedule && !scheduledAt) {
+        toast(T('Enter a valid scheduled date and time'), 'error');
+        return;
+    }
 
     if (action && action.dangerous) {
         const label = window.__actionTargetLabel || T('the selected devices');
@@ -286,21 +302,21 @@ async function submitAction() {
             + '\n\n' + T('This operation cannot be undone.'))) { return; }
     }
 
-    const schedule = ($('#action-schedule') || {}).value || '';
-    if (schedule && action && action.dangerous) {
-        toast(T('The job is scheduled for ') + schedule.replace('T', ' '), 'ok');
-    }
-
     const button = $('#action-submit');
     button.disabled = true;
     try {
         const payload = Object.assign(
-            { action: name, params: collectActionParams(), scheduled_at: schedule },
+            { action: name, params: collectActionParams(), scheduled_at: scheduledAt },
             target
         );
         const data = await api('/api/jobs', { json: payload });
         closeModal('action-modal');
-        toast(T('The job has been queued'), 'ok');
+        toast(
+            schedule
+                ? T('The job is scheduled for ') + schedule.replace('T', ' ')
+                : T('The job has been queued'),
+            'ok'
+        );
         window.location.href = '/jobs/' + data.job_id;
     } catch (err) {
         toast(err.message, 'error');

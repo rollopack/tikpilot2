@@ -2,6 +2,23 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.3 — Safer dashboard jobs and recovery
+
+### Changed
+
+- Scheduled jobs now send the browser-selected instant with an explicit UTC
+  offset; success is reported only after the API accepts the job.
+- Added Italian text for invalid scheduled date and time input.
+- Updated the Backup navigation icon and made restore-script messages English
+  only.
+- Clarified panel-archive recovery requirements for environment-provided
+  `FERNET_KEY` values.
+
+### Fixed
+
+- Dashboard job lists and failed-job summaries no longer expose panel-archive
+  jobs to users without `panel.backup`.
+
 ## 1.4.2 — Device detail dashboard
 
 ### Changed

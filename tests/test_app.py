@@ -3322,6 +3322,30 @@ def test_scheduled_job_runs_when_time_comes(client, router):
     assert job["ok_count"] == 1
 
 
+@pytest.mark.parametrize(
+    ("scheduled_at", "expected_utc"),
+    [
+        ("2099-01-01T02:00:00Z", "2099-01-01 02:00:00"),
+        ("2099-01-01T02:00:00+02:00", "2099-01-01 00:00:00"),
+    ],
+)
+def test_scheduled_job_accepts_explicit_timezone(
+    client, router, scheduled_at, expected_utc,
+):
+    """Browser-local schedules can carry an unambiguous instant to the server."""
+    device_id = _add_device(client, router, "sched-explicit-zone")
+
+    response = client.post("/api/jobs", json={
+        "action": "check",
+        "device_ids": [device_id],
+        "scheduled_at": scheduled_at,
+    })
+
+    assert response.status_code == 200, response.text
+    job = client.get(f"/api/jobs/{response.json()['job_id']}").json()
+    assert job["scheduled_at"] == expected_utc
+
+
 @pytest.mark.slow
 def test_cancelling_a_scheduled_job_closes_it_at_once(client, router):
     """
@@ -3359,7 +3383,7 @@ def test_cancelling_a_scheduled_job_closes_it_at_once(client, router):
 
 @pytest.mark.parametrize(
     "scheduled_at",
-    ["2027-02-30T03:00", "nonsense", 0, False],
+    ["2027-02-30T03:00", "2099-01-01T02:00+99:00", "nonsense", 0, False],
 )
 def test_invalid_schedule_input_is_rejected_instead_of_running_immediately(
     client, router, scheduled_at,
@@ -11650,13 +11674,37 @@ def test_panel_archive_needs_its_own_right(client, router, monkeypatch):
     Права видеть и скачивать бэкапы устройств для него мало: в архиве
     лежат пароли всех роутеров сразу.
     """
-    from app import worker
+    from app import attention, worker
+    from app.database import execute
+
+    attention_permissions = []
+    original_collect = attention.collect
+
+    def collect_for_user(scope, *, include_panel_archives=False):
+        attention_permissions.append(include_panel_archives)
+        return original_collect(
+            scope, include_panel_archives=include_panel_archives
+        )
+
+    monkeypatch.setattr(attention, "collect", collect_for_user)
 
     _make_user(client, "backuponly", ["backups.view", "backups.download"])
     monkeypatch.setattr(worker, "notify", lambda: None)
     job_id = worker.create_panel_archive_job(True, "admin")
+    execute(
+        "UPDATE jobs SET fail_count=1, finished_at=datetime('now') WHERE id=?",
+        (job_id,),
+    )
+
+    admin_dashboard = client.get("/").text
+    assert "Build panel archive" in admin_dashboard
+    assert "Jobs with errors" in admin_dashboard
+    assert attention_permissions[-1] is True
 
     with _as("backuponly") as limited:
+        dashboard = limited.get("/").text
+        assert "Build panel archive" not in dashboard
+        assert attention_permissions[-1] is False
         assert limited.post("/api/panel-backup", json={}).status_code == 403
         assert limited.get(
             f"/api/panel-backup/jobs/{job_id}"
@@ -11672,6 +11720,33 @@ def test_panel_archive_needs_its_own_right(client, router, monkeypatch):
         page = limited.get("/backups")
         assert page.status_code == 200
         assert "Panel archive" not in page.text
+
+
+def test_attention_job_errors_exclude_panel_archives_by_default(monkeypatch):
+    """Archive failures are only part of the aggregate when explicitly allowed."""
+    from app import attention
+
+    device_failure = {"id": 1, "action_label": "Device backup", "fail_count": 2}
+    archive_failure = {"id": 2, "action_label": "Panel archive", "fail_count": 1}
+
+    def query_jobs(sql, params=()):
+        del params
+        assert "SELECT id, action_label, fail_count FROM jobs" in sql
+        if "AND action <> 'panel_archive'" in sql:
+            return [device_failure]
+        return [device_failure, archive_failure]
+
+    monkeypatch.setattr(attention, "query", query_jobs)
+
+    limited = attention._check_jobs(("", []))
+    permitted = attention._check_jobs(("", []), include_panel_archives=True)
+
+    assert limited is not None
+    assert limited.count == 1
+    assert "failed items: 2" in limited.detail
+    assert permitted is not None
+    assert permitted.count == 2
+    assert "failed items: 3" in permitted.detail
 
 
 def test_schedule_input_is_checked(client, router):

@@ -118,7 +118,11 @@ async def dashboard(request: Request, user=Depends(current_user)):
         """.format(scope=scope[0]),
         tuple(scope[1]),
     )
-    recent_jobs = query("SELECT * FROM jobs ORDER BY id DESC LIMIT 8")
+    can_view_panel_archives = permissions.has(user, "panel.backup")
+    archive_filter = "" if can_view_panel_archives else " WHERE action <> 'panel_archive'"
+    recent_jobs = query(
+        f"SELECT * FROM jobs{archive_filter} ORDER BY id DESC LIMIT 8"
+    )
     versions = query(
         "SELECT d.ros_version, COUNT(*) AS c FROM devices d WHERE d.ros_version <> '' "
         f"{scope[0]} GROUP BY d.ros_version ORDER BY c DESC LIMIT 8",
@@ -135,7 +139,9 @@ async def dashboard(request: Request, user=Depends(current_user)):
     # Что требует внимания. Внутрь этого блока переехали и плашка диска,
     # и список недоступных, и напоминание про страховки: раньше они были
     # тремя отдельными сущностями наверху страницы и спорили за место
-    todo = attention.collect(scope)
+    todo = attention.collect(
+        scope, include_panel_archives=can_view_panel_archives
+    )
 
     return render(
         "dashboard.html",
