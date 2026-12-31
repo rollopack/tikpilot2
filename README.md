@@ -23,17 +23,18 @@ operational history.
 |---|---|
 | ![Devices](docs/screenshots/devices.png) | ![Clients](docs/screenshots/clients.png) |
 | **Fleet inventory** | **Connected clients** |
-| ![Scripts](docs/screenshots/scripts.png) | ![Device log](docs/screenshots/logs.png) |
-| **Script library** | **Fleet syslog** |
-| ![Bulk action](docs/screenshots/actions.png) | ![Jobs](docs/screenshots/jobs.png) |
-| **Bulk operations** | **Per-device job results** |
+| ![Scripts](docs/screenshots/scripts.png) | ![Monitoring](docs/screenshots/monitoring.png) |
+| **Script library** | **Monitoring overview** |
+| ![Backups](docs/screenshots/backups.png) | ![Bulk job progress](docs/screenshots/job.png) |
+| **Backups** | **Bulk operation progress, per-device results, and estimated time remaining** |
 | ![Device card](docs/screenshots/device.png) | ![WireGuard peer clients](docs/screenshots/wireguard-links.png) |
-| **Device status** | **WireGuard client peers** |
+| **Device status (dark theme)** | **WireGuard client peers** |
 
 <details>
 <summary>More screenshots</summary>
 
-![Backups](docs/screenshots/backups.png)
+![Bulk operations](docs/screenshots/actions.png)
+![Bulk job history](docs/screenshots/jobs.png)
 ![Groups](docs/screenshots/groups.png)
 ![Audit log](docs/screenshots/history.png)
 ![Rights](docs/screenshots/permissions.png)

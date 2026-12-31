@@ -18,6 +18,10 @@ router = APIRouter()
 
 log = logging.getLogger("tikpilot.pages")
 
+MONITORING_SECTION_LIMIT = 20
+MONITORING_FIRING_LIMIT = 10
+MONITORING_FLAPPING_LIMIT = 10
+
 
 @router.get("/healthz")
 async def healthz():
@@ -1105,30 +1109,54 @@ async def availability_report(request: Request, hours: int = 720,
 
 
 @router.get("/monitoring")
-async def monitoring(request: Request, hours: int = 24, user=Depends(current_user)):
+async def monitoring(
+    request: Request,
+    hours: int = 24,
+    expand: str = "",
+    user=Depends(current_user),
+):
     """
-    Отдельная страница мониторинга: карта статусов и доступность за период.
+    Show the monitoring overview: status map and availability over a period.
 
-    :param hours: окно расчёта доступности — 24 часа или 168 (неделя).
+    :param hours: availability window: 1, 24, 168 (week), or 720 (month).
     """
     scope = permissions.scope_sql(user)
     from .. import monitor
     from . import alerts as alerts_page
 
     hours = hours if hours in (1, 24, 168, 720) else 24
+    if expand not in {
+        "availability", "latency", "mute", "alerts", "flapping", "firing"
+    }:
+        expand = ""
     rows = monitor.availability(hours, scope)
 
-    # Сначала самые проблемные — ради них страницу и открывают
+    # Put the most problematic devices first; they are why users open this page.
     rows.sort(key=lambda r: (r["uptime_percent"], -r["outages"], r["name"].lower()))
 
-    # В таблицу попадают все, у кого были сбои, плюс те, кто лежит прямо сейчас:
-    # точка, упавшая минуту назад, по процентам ещё выглядит идеальной.
+    # Include past outages and devices currently down: a device that just went
+    # offline can still look perfect by percentage alone.
     troubled = [
         r for r in rows
         if r["uptime_percent"] < 100 or r["outages"] or r["status"] != "online"
     ]
     perfect = len(rows) - len(troubled)
     average = round(sum(r["uptime_percent"] for r in rows) / len(rows), 2) if rows else 100.0
+    latency = monitor.latency_summary(hours, scope)
+    flapping = monitor.flapping_devices(scope=scope, limit=-1)
+    alert_context = (
+        alerts_page.live_context(
+            resolve_lang(request, user),
+            event_limit=-1 if expand == "alerts" else 20,
+        )
+        if permissions.has(user, "alerts.view")
+        else {
+            "firing": [],
+            "pending": [],
+            "alert_events": [],
+            "alert_events_count": 0,
+        }
+    )
 
     return render(
         "monitoring.html",
@@ -1136,31 +1164,73 @@ async def monitoring(request: Request, hours: int = 24, user=Depends(current_use
         user,
         active="monitoring",
         summary=monitor.summary(scope),
-        groups=monitor.status_map(scope),
+        groups=monitor.status_map(scope, problems_only=True),
         rows=rows,
         troubled=troubled,
+        visible_troubled=(
+            troubled
+            if expand == "availability"
+            else troubled[:MONITORING_SECTION_LIMIT]
+        ),
         perfect=perfect,
         average=average,
         events=monitor.recent_events(25, scope),
-        latency=monitor.latency_summary(hours, scope),
-        flapping=monitor.flapping_devices(scope=scope),
+        latency=latency,
+        visible_latency_problems=(
+            latency["problems"]
+            if expand == "latency"
+            else latency["problems"][:MONITORING_SECTION_LIMIT]
+        ),
+        visible_latency_mute=(
+            latency["mute"]
+            if expand == "mute"
+            else latency["mute"][:MONITORING_SECTION_LIMIT]
+        ),
+        flapping=flapping,
+        visible_flapping=(
+            flapping
+            if expand == "flapping"
+            else flapping[:MONITORING_FLAPPING_LIMIT]
+        ),
+        alert_events=alert_context["alert_events"],
+        visible_alert_events=(
+            alert_context["alert_events"]
+            if expand == "alerts"
+            else alert_context["alert_events"][:MONITORING_SECTION_LIMIT]
+        ),
+        section_limit=MONITORING_SECTION_LIMIT,
+        firing_limit=MONITORING_FIRING_LIMIT,
+        flapping_limit=MONITORING_FLAPPING_LIMIT,
+        alert_events_count=alert_context["alert_events_count"],
+        expand=expand,
         monitor_state=monitor.state,
         hours=hours,
-        # Пороги показываем здесь же: вопрос «что сейчас плохо» один,
-        # и ответ на него не должен лежать на двух страницах
-        **(alerts_page.live_context(resolve_lang(request, user))
-           if permissions.has(user, "alerts.view")
-           else {"firing": [], "pending": [], "alert_events": []}),
+        # Keep alert state here because it answers the same "what is wrong now"
+        # question as the rest of the monitoring page.
+        **{
+            "firing": alert_context["firing"],
+            "visible_firing": (
+                alert_context["firing"]
+                if expand == "firing"
+                else alert_context["firing"][:MONITORING_FIRING_LIMIT]
+            ),
+            "pending": alert_context["pending"],
+        },
     )
 
 
 @router.get("/monitoring/map")
 async def monitoring_map(request: Request, user=Depends(current_user)):
-    """HTML-фрагмент карты статусов — обновляется на лету."""
+    """Return the status-map fragment for live refreshes."""
     scope = permissions.scope_sql(user)
     from .. import monitor
 
-    return render_partial("partials/status_map.html", request, user, groups=monitor.status_map(scope))
+    return render_partial(
+        "partials/status_map.html",
+        request,
+        user,
+        groups=monitor.status_map(scope, problems_only=True),
+    )
 
 
 @router.get("/dashboard/events")

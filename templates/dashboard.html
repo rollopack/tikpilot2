@@ -2,24 +2,25 @@
 {% block title %}Dashboard · Tikpilot²{% endblock %}
 
 {% block content %}
-{# ------------------------------------------------------- требует внимания
+<div class="dashboard-page">
+{# ------------------------------------------------------- requires attention
 
-   Один список вместо трёх плашек и двух таблиц. Раньше наверху страницы
-   по очереди жили место на диске, взведённые страховки и недоступные
-   точки, а остальное лежало по своим разделам: возраст бэкапов в
-   бэкапах, молчащий журнал в журнале, открытые сервисы в карточке.
-   Человек, открывший панель утром, спрашивает не «как дела», а «за что
-   хвататься», и ответ на это должен быть один и сверху.
+   One list replaces three banners and two tables. Disk space, armed rollbacks,
+   and unreachable sites used to compete at the top of the page, while backup
+   age, silent logs, and exposed services were buried in separate sections.
+   Someone opening the panel in the morning needs one clear answer to "what
+   needs attention?" near the top.
 
-   Пустой блок не рисуется вовсе. Это важнее, чем кажется: «всё спокойно»
-   лучше всего выглядит как отсутствие блока, а не как зелёная плашка,
-   которую перестают замечать через неделю. #}
+   Render nothing when the list is empty. The absence of a warning is clearer
+   than a green banner that people stop noticing after a week. #}
 {% if attention %}
-<div class="panel attention {{ attention_level }}">
-    <h2>
-        {{ _("Requires attention") }}
-        <span class="h2-extra muted">{{ attention | length }} {{ attention | length | plural('item', 'items', 'items') }}</span>
-    </h2>
+<details class="panel attention {{ attention_level }}">
+    <summary>
+        <h2>
+            {{ _("Requires attention") }}
+            <span class="h2-extra muted">{{ attention | length }} {{ attention | length | plural('item', 'items', 'items') }}</span>
+        </h2>
+    </summary>
     <div class="attn-list">
         {% for item in attention %}
         <div class="attn-row {{ item.level }}">
@@ -48,14 +49,14 @@
         </div>
         {% endfor %}
     </div>
-</div>
+</details>
 <script>
     /**
-     * Снять все страховки разом.
+     * Disarm all rollback safeguards.
      *
-     * Взвести можно на весь парк одним нажатием, значит и снимать надо
-     * так же. Обход занимает секунды, но кнопку на это время блокируем:
-     * второе нажатие пошлёт второй обход по тем же точкам.
+     * Safeguards can be armed for the whole fleet with one click, so they
+     * should also be disarmed in one operation. Disable the button while the
+     * brief sweep runs to prevent a duplicate request.
      */
     async function confirmAllRollbacks(button) {
         button.disabled = true;
@@ -74,9 +75,8 @@
 </script>
 {% endif %}
 
-{# Человек, зарегистрировавшийся по приглашению, попадает сюда первым делом
-   и видит пустой экран. Без объяснения это выглядит как поломка, а не как
-   «прав ещё не выдали». #}
+{# Someone who registered through an invitation may land here before receiving
+   permissions. Explain the empty view so it does not look broken. #}
 {% if not user.permissions %}
 <div class="alert">
     {{ _("The account exists, but it has no rights yet. Panel sections will open when an administrator grants them. Only you know your password; you do not need the administrator to change it.") }}
@@ -107,7 +107,7 @@
     </div>
 </div>
 
-<!-- ------------------------------------------------------------- плитки -->
+<!-- ------------------------------------------------------------- tiles -->
 <div class="grid cols-4">
     <div class="stat info">
         <div class="label">Devices total</div>
@@ -127,18 +127,16 @@
     </div>
 </div>
 
-{# Точка, выключенная «на неопределённый срок», иначе исчезает из виду
-   совсем: её нет ни в карте, ни в счётчиках, и через полгода непонятно,
-   почему в парке стало на одну меньше. Строка появляется, только когда
-   такие точки есть #}
+{# Disabled devices disappear from maps and counts. Show them here so their
+   exclusion remains understandable; render the note only when any exist. #}
 {% if stats.disabled %}
-<div class="small muted" style="margin:10px 0 18px">
+<div class="dashboard-disabled-note small muted">
      {{ _("Out of service: <a href=\"/devices?status=disabled\">%(p0)s</a>. The panel does not poll these, and they are not in the counts above.", p0=stats.disabled) }}
 </div>
 {% endif %}
 
 <div class="grid cols-2">
-    <!-- ------------------------------------------------------ по группам -->
+    <!-- ------------------------------------------------------ by group -->
     <div class="panel">
         <h2>By group</h2>
         {% if groups %}
@@ -162,7 +160,7 @@
         {% endif %}
     </div>
 
-    <!-- ------------------------------------------------- версии RouterOS -->
+    <!-- ------------------------------------------------- RouterOS versions -->
     <div class="panel">
         <h2>RouterOS versions</h2>
         {% if versions %}
@@ -182,7 +180,7 @@
     </div>
 </div>
 
-<!-- ------------------------------------------------------ последние задачи -->
+<!-- ------------------------------------------------------ recent jobs -->
 <div class="panel">
     <h2>Recent jobs <span class="h2-extra"><a href="/jobs">full history →</a></span></h2>
     {% if recent_jobs %}
@@ -198,8 +196,8 @@
                     <td>{{ j.action_label | t }}</td>
                     <td class="muted">{{ j.username | t }}</td>
                     <td class="nowrap small">
-                        {# Числа без подписей читаются как загадка: «47 / 2» может
-                           быть чем угодно. Слова длиннее, зато не требуют догадок. #}
+                        {# Labels make progress counts explicit instead of leaving
+                           values such as "47 / 2" open to interpretation. #}
                         {{ _("%(p0)s/%(p1)s · <span style=\"color:var(--ok)\">%(p2)s succeeded</span>", p0=j.done, p1=j.total, p2=j.ok_count) }}
                         {% if j.fail_count %}
                             · {{ _("<span style=\"color:var(--err)\">%(p0)s failed</span>", p0=j.fail_count) }}
@@ -217,11 +215,12 @@
     {% endif %}
 </div>
 
+</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
-    // Плитки обновляются сами — дашборд можно держать открытым
+    // Refresh the tiles automatically so the dashboard can stay open.
     setInterval(async () => {
         if (document.hidden) { return; }
         try {
@@ -230,7 +229,7 @@
             document.getElementById('s-online').textContent  = s.online  || 0;
             document.getElementById('s-offline').textContent = s.offline || 0;
             document.getElementById('s-unknown').textContent = s.unknown || 0;
-        } catch (e) { /* игнорируем разовые сбои */ }
+        } catch (e) { /* Ignore intermittent failures. */ }
     }, {{ ui_refresh_interval * 1000 }});
 </script>
 {% endblock %}

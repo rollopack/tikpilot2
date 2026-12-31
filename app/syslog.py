@@ -704,6 +704,20 @@ def _insert(values: list[tuple[Any, ...]]) -> None:
                 "VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 values,
             )
+            latest_by_device: dict[int, str] = {}
+            for row in values:
+                device_id = row[1]
+                if device_id is None:
+                    continue
+                timestamp = str(row[0])
+                if timestamp > latest_by_device.get(device_id, ""):
+                    latest_by_device[device_id] = timestamp
+            conn.executemany(
+                "UPDATE devices SET last_syslog_at = ? "
+                "WHERE id = ? AND (last_syslog_at IS NULL OR last_syslog_at < ?)",
+                ((timestamp, device_id, timestamp)
+                 for device_id, timestamp in latest_by_device.items()),
+            )
             conn.execute("COMMIT")
         except Exception:
             conn.execute("ROLLBACK")

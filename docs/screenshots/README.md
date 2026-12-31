@@ -8,9 +8,10 @@ stable when replacing an image.
 | `dashboard.png` | Dashboard and needs-attention summary |
 | `devices.png` | Device list |
 | `scripts.png` | Script library and deployment inventory |
-| `logs.png` | Device logs |
+| `monitoring.png` | Monitoring overview and hosts with problems |
 | `actions.png` | Bulk-action picker |
-| `jobs.png` | Job list |
+| `job.png` | Bulk job details, progress bar, estimated time remaining, and per-device results |
+| `jobs.png` | Bulk job history list |
 | `device.png` | Device details, clients, and charts (dark theme) |
 | `wireguard.png` | WireGuard hub and links |
 | `clients.png` | Connected clients |

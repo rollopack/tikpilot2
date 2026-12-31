@@ -1,5 +1,5 @@
-{# Карта статусов: весь парк на одном экране, сгруппированный по группам.
-   Группы с недоступными точками показываются первыми. #}
+{# Group devices with current issues; groups with unreachable devices appear
+   first. The monitoring page intentionally has no map display cap. #}
 {% for group in groups %}
 <div class="map-group">
     <div class="map-head">
@@ -26,5 +26,5 @@
     </div>
 </div>
 {% else %}
-<div class="empty">No devices yet</div>
+<div class="empty">{{ _("No devices currently need attention") }}</div>
 {% endfor %}

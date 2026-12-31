@@ -38,12 +38,12 @@ def _scope_label(rule: dict) -> str:
     return "All devices"
 
 
-def live_context(lang: str) -> dict:
+def live_context(lang: str, event_limit: int = 20) -> dict:
     """
-    Что горит прямо сейчас, что ещё выдерживается и лента срабатываний.
+    Return firing, pending, and recent alert-history entries.
 
-    Показывается на мониторинге: это ответ на вопрос «что сейчас
-    плохо», а не на вопрос «как настроено».
+    This powers the monitoring page's answer to "what is wrong now", rather
+    than the settings page's answer to "how is it configured".
     """
     firing = alerts.active()
     waiting = alerts.pending()
@@ -51,17 +51,22 @@ def live_context(lang: str) -> dict:
         row["value_text"] = alerts.format_value(row.get("metric"),
                                                 row.get("last_value"), lang)
 
-    feed = alerts.events(60)
+    feed = alerts.events(event_limit)
     for row in feed:
         row["value_text"] = alerts.format_value(row.get("metric"), row.get("value"), lang)
-        # У выздоровления значение всегда нормальное и потому неинтересное.
-        # Человек в ленте ищет другое: во сколько началось и сколько длилось
+        # A recovery value is always normal and does not add useful context.
+        # The event feed should instead show when the issue began and how long it lasted.
         row["began_text"] = alerts.clock(row.get("started_at"))
         row["lasted_text"] = alerts.lasted(row, lang)
 
-    # Лента под своим именем: на мониторинге уже есть `events`,
-    # и это список смен статуса, совсем про другое
-    return {"firing": firing, "pending": waiting, "alert_events": feed}
+    # Keep the alert feed distinct from the monitoring page's status-change
+    # events, which describe a different kind of event.
+    return {
+        "firing": firing,
+        "pending": waiting,
+        "alert_events": feed,
+        "alert_events_count": alerts.event_count(),
+    }
 
 
 def config_context(lang: str) -> dict:

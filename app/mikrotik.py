@@ -256,8 +256,11 @@ class MikroTik:
             info["cpu_load"] = str(r.get("cpu-load", ""))
             info["free_memory"] = _human_bytes(r.get("free-memory"))
             info["architecture"] = str(r.get("architecture-name", ""))
-            info["free_space"] = _human_bytes(r.get("free-hdd-space"))
-            info["free_space_bytes"] = str(r.get("free-hdd-space", "") or "")
+            raw_free_space = r.get("free-hdd-space")
+            info["free_space"] = _human_bytes(raw_free_space)
+            info["free_space_bytes"] = (
+                str(raw_free_space) if raw_free_space is not None else None
+            )
             info["free_memory_bytes"] = str(r.get("free-memory", "") or "")
             # Free memory needs the board's total memory for context: 11 MiB
             # is a third of a 32 MiB hAP lite, but negligible on a CCR with 1 GiB.

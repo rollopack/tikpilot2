@@ -485,9 +485,15 @@ def pending() -> list[dict[str, Any]]:
 
 
 def events(limit: int = 100) -> list[dict[str, Any]]:
-    """Лента срабатываний, свежие сверху."""
+    """Return alert-history entries, newest first."""
     return [dict(row) for row in query(
         "SELECT * FROM alert_events ORDER BY id DESC LIMIT ?", (limit,))]
+
+
+def event_count() -> int:
+    """Return the number of alert-history entries."""
+    row = query_one("SELECT COUNT(*) AS count FROM alert_events")
+    return int(row["count"] or 0) if row else 0
 
 
 def unsent(limit: int = 200) -> list[dict[str, Any]]:
