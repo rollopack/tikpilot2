@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sqlite3
+from datetime import datetime, timezone
+from time import monotonic
+
 from fastapi import APIRouter, Depends, Form, Request
 from fastapi.responses import JSONResponse, RedirectResponse
 from itsdangerous import BadSignature, SignatureExpired, URLSafeTimedSerializer
@@ -29,6 +33,8 @@ from ..database import execute, log_audit, query, query_one, utcnow
 from .deps import LANG_COOKIE, form_bool, render, resolve_lang, templates
 
 router = APIRouter()
+_PROCESS_STARTED_AT = datetime.now(timezone.utc)
+_PROCESS_STARTED_MONOTONIC = monotonic()
 _otp_challenge_serializer = URLSafeTimedSerializer(
     settings.secret_key, salt="tikpilot-otp-challenge")
 
@@ -404,9 +410,25 @@ def _diagnostics() -> dict[str, object]:
 
     space = disk.free_space()
     parts = disk.sizes()
+    uptime_seconds = max(0, int(monotonic() - _PROCESS_STARTED_MONOTONIC))
+    days, remainder = divmod(uptime_seconds, 86_400)
+    hours, remainder = divmod(remainder, 3_600)
+    minutes, seconds = divmod(remainder, 60)
+    uptime_parts = []
+    if days:
+        uptime_parts.append(f"{days}d")
+    if hours or days:
+        uptime_parts.append(f"{hours}h")
+    if minutes or hours or days:
+        uptime_parts.append(f"{minutes}m")
+    if not uptime_parts:
+        uptime_parts.append(f"{seconds}s")
 
     return {
         "version": __version__,
+        "process_started_at": _PROCESS_STARTED_AT.strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "process_uptime": " ".join(uptime_parts),
+        "sqlite_version": sqlite3.sqlite_version,
         # If the panel's disk fills, SQLite writes, syslog reception, and
         # backups all stop working.
         "disk": {

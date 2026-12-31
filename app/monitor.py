@@ -1,36 +1,37 @@
 """
-Фоновый мониторинг доступности устройств.
+Background device-availability monitoring.
 
-Проверки идут через **постоянные API-сессии** (см. sessions.py): вход в систему
-выполняется один раз на устройство, дальше используется уже открытое
-соединение. Это важно сразу по двум причинам:
+Checks use **persistent API sessions** (see sessions.py): each device is
+authenticated once, and subsequent checks reuse the open connection. This
+matters for two reasons:
 
-* авторизация пишется в журнал RouterOS, и логин раз в минуту на полусотне
-  точек вымыл бы оттуда всё остальное;
-* поток коротких TCP-подключений заставляет слабые устройства ругаться
-  «possible SYN flooding on tcp port 8728».
+* RouterOS records logins, so logging in every minute across dozens of devices
+  would crowd out all other messages;
+* a stream of short TCP connections can make low-powered devices report
+  "possible SYN flooding on tcp port 8728".
 
-Два вида проверок:
+There are two kinds of checks:
 
-* **Быстрая (по умолчанию раз в 60 с)** — дешёвая команда в открытой сессии.
-* **Полная (раз в 15 минут)** — чтение версии, uptime, загрузки CPU и памяти
-  в той же сессии.
+* **Quick (every 60 seconds by default)** — an inexpensive command in the open
+  session.
+* **Full (every 15 minutes)** — reads the version, uptime, CPU load, and memory
+  through the same session.
 
-Устройство признаётся недоступным не с первого промаха, а после нескольких
-подряд (MONITOR_FAIL_THRESHOLD). На нестабильных туннелях это избавляет от
-мигания статусов.
+A device is not marked unreachable after one missed check, but after several
+consecutive misses (MONITOR_FAIL_THRESHOLD). This prevents status flapping on
+unstable tunnels.
 
-Обратно в «онлайн» — сразу с первого успешного ответа: статус обязан
-отражать действительность.
+A device returns to "online" after the first successful response: its status
+must reflect reality.
 
-Дребезг гасится в истории, а не в статусе. Пропадание короче
-MONITOR_MIN_OUTAGE записывается как моргание: оно не идёт в простой и не
-попадает в ленту событий, но видно в списке моргающих точек. Иначе на
-плохом канале цифра простоя за сутки складывается из секундных провалов,
-а история забивается сотнями строк.
+Flapping is suppressed in the history, not in the current status. An outage
+shorter than MONITOR_MIN_OUTAGE is recorded as a flap: it does not count toward
+downtime or appear in the event feed, but it remains visible in the flapping
+devices list. Otherwise, brief failures on an unreliable link would inflate
+daily downtime and fill the history with hundreds of rows.
 
-Каждая смена статуса пишется в таблицу status_events: видно, когда точка
-упала, сколько лежала и когда вернулась.
+Every status change is written to the status_events table, showing when a
+device went down, how long it was unavailable, and when it recovered.
 """
 
 from __future__ import annotations
@@ -51,35 +52,35 @@ from .sessions import pool
 
 log = logging.getLogger("tikpilot.monitor")
 
-# Сколько неудачных проверок подряд считать доказательством, что цель
-# просто не отвечает на ICMP, а не что канал плохой
+# Consecutive failed checks required to distinguish an ICMP-silent target
+# from a bad link.
 MUTE_AFTER_FAILURES = 3
 
 _stop = threading.Event()
 _thread: threading.Thread | None = None
 
-# Сведения о работе монитора — показываются в настройках
+# Monitor status displayed in settings.
 state: dict[str, Any] = {
     "enabled": False,
-    "last_cycle": None,      # время последнего цикла (UTC, строка)
+    "last_cycle": None,      # Time of the last cycle (UTC string).
     "last_full_cycle": None,
-    "last_duration": 0.0,    # сколько занял последний цикл, секунд
-    "checked": 0,            # сколько устройств проверено в последнем цикле
-    "skipped": 0,            # пропущено (заняты задачей)
-    "sessions": 0,           # открытых постоянных сессий
-    "logins": 0,             # всего входов в систему с момента запуска
+    "last_duration": 0.0,    # Duration of the last cycle, in seconds.
+    "checked": 0,            # Devices checked in the last cycle.
+    "skipped": 0,            # Devices skipped because a job was using them.
+    "sessions": 0,           # Open persistent sessions.
+    "logins": 0,             # Total logins since startup.
     "interval": settings.monitor_interval,
     "full_interval": settings.monitor_full_interval,
 }
 
 
-# ------------------------------------------------------------------ запуск
+# ------------------------------------------------------------------ startup
 def start() -> None:
-    """Запустить фоновый монитор (вызывается на старте приложения)."""
+    """Start the background monitor (called during application startup)."""
     global _thread
 
-    # Флаг сбрасываем в любом случае: иначе после stop() он остаётся взведённым
-    # и мешает ручным вызовам run_cycle().
+    # Always clear the flag; otherwise stop() leaves it set and blocks manual
+    # calls to run_cycle().
     _stop.clear()
 
     if not settings.monitor_enabled:
@@ -101,7 +102,7 @@ def start() -> None:
 
 
 def stop() -> None:
-    """Остановить монитор и закрыть все постоянные сессии."""
+    """Stop the monitor and close all persistent sessions."""
     global _thread
 
     _stop.set()
@@ -112,11 +113,11 @@ def stop() -> None:
     pool.close_all()
 
 
-# -------------------------------------------------------------------- цикл
+# --------------------------------------------------------------------- loop
 def _loop() -> None:
-    """Главный цикл: чередует быстрые пробы и полные опросы."""
+    """Main loop alternating quick checks and full polls."""
     last_full = 0.0
-    # Небольшая задержка на старте — даём приложению подняться
+    # Brief startup delay gives the application time to come up.
     if _stop.wait(timeout=5):
         return
 
@@ -127,26 +128,25 @@ def _loop() -> None:
             run_cycle(full=full, stop_event=_stop)
             if full:
                 last_full = started
-        except Exception:  # noqa: BLE001 — монитор не должен умирать
+        except Exception:  # noqa: BLE001 — keep the monitor running.
             log.exception("Monitor cycle failed")
 
-        # Спим остаток интервала: если цикл занял много времени, следующий
-        # начнётся сразу, но не чаще, чем раз в пять секунд.
+        # Wait for the rest of the interval. If a cycle ran long, start the
+        # next one immediately, but never more often than every five seconds.
         elapsed = time.monotonic() - started
         _stop.wait(timeout=max(5.0, settings.monitor_interval - elapsed))
 
 
 def run_cycle(full: bool = False, stop_event: threading.Event | None = None) -> dict[str, int]:
     """
-    Один проход по всем активным устройствам.
+    Run one pass over all enabled devices.
 
-    Вынесено отдельно от цикла, чтобы можно было вызвать вручную — из тестов
-    или по кнопке «проверить сейчас».
+    This is separate from the loop so it can be called manually, from tests or
+    by the "check now" button.
 
-    :param full: полный опрос по API вместо быстрой пробы порта.
-    :param stop_event: если задан, проход прервётся при его срабатывании.
-        Передаётся только фоновым циклом: ручной вызов должен отработать
-        целиком независимо от того, запущен ли монитор.
+    :param full: perform a full API poll instead of a quick port check.
+    :param stop_event: stop the pass if this event is set. Only the background
+        loop passes it; manual calls must finish regardless of monitor state.
     """
     started = time.monotonic()
 
@@ -155,22 +155,22 @@ def run_cycle(full: bool = False, stop_event: threading.Event | None = None) -> 
         "status, fail_streak, status_changed_at FROM devices WHERE enabled = 1"
     )]
 
-    # Устройства, которые прямо сейчас обрабатывает массовая задача, не трогаем:
-    # они могут быть в перезагрузке, и промах там ожидаем.
+    # Skip devices currently being handled by a bulk job: they may be rebooting,
+    # so a missed check would be expected.
     busy = {
         row["device_id"]
         for row in query("SELECT DISTINCT device_id FROM job_items WHERE status = 'running'")
     }
-    # Занятые задачей устройства пропускаем: задача работает в той же сессии,
-    # а промах во время перезагрузки был бы ложным.
+    # Jobs use the same session, and a missed check during a reboot would be a
+    # false failure.
     targets = [d for d in devices if d["id"] not in busy]
 
     if targets:
-        # Разносим проверки во времени, чтобы не бить по всем точкам разом
+        # Stagger checks to avoid hitting every device at once.
         spacing = min(0.3, settings.monitor_interval * 0.5 / len(targets))
         workers = max(1, min(settings.monitor_workers, len(targets)))
 
-        # Имя executor, а не pool: pool — это пул постоянных API-сессий
+        # Name the executor, not the persistent API-session pool.
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="monitor") as executor:
             futures = []
             for device in targets:
@@ -183,8 +183,8 @@ def run_cycle(full: bool = False, stop_event: threading.Event | None = None) -> 
 
     state["last_cycle"] = utcnow()
     state["last_duration"] = round(time.monotonic() - started, 1)
-    # Строка на каждый проход: в живой консоли по ней видно, что панель
-    # работает, а не молчит из-за зависшего потока
+    # One line per pass lets the live console show that the panel is running,
+    # rather than silent because a thread has stalled.
     offline = query_one(
         "SELECT COUNT(*) AS c FROM devices WHERE enabled = 1 AND status = 'offline'")
     log.info(
@@ -203,7 +203,7 @@ def run_cycle(full: bool = False, stop_event: threading.Event | None = None) -> 
     return {"checked": len(targets), "skipped": len(busy)}
 
 
-# ------------------------------------------------------------- проверки
+# --------------------------------------------------------------- checks
 def _check_device(device: dict[str, Any], full: bool) -> None:
     """Check one device and update its status unless it is busy."""
     try:
@@ -223,7 +223,7 @@ def _check_device(device: dict[str, Any], full: bool) -> None:
 
 
 def _quick_check(device: dict[str, Any]) -> tuple[bool, str]:
-    """Быстрая проверка живости выбранным способом."""
+    """Quick liveness check using the configured method."""
     if settings.monitor_probe_method == "tcp":
         return _tcp_probe(device)
     return pool.check(device)
@@ -231,11 +231,11 @@ def _quick_check(device: dict[str, Any]) -> tuple[bool, str]:
 
 def _tcp_probe(device: dict[str, Any]) -> tuple[bool, str]:
     """
-    Запасной способ: просто открыть и закрыть порт API.
+    Fallback method: simply open and close the API port.
 
-    По умолчанию не используется. На слабых устройствах поток таких коротких
-    подключений вызывает предупреждения «possible SYN flooding on tcp port 8728»,
-    поэтому включать стоит только там, где держать сессию нельзя
+    This is not used by default. A stream of short connections can trigger
+    "possible SYN flooding on tcp port 8728" warnings on low-powered devices,
+    so enable it only when a persistent session cannot be kept
     (MONITOR_PROBE_METHOD=tcp).
     """
     host, port = device["host"], int(device["api_port"] or 8728)
@@ -254,11 +254,11 @@ def _tcp_probe(device: dict[str, Any]) -> tuple[bool, str]:
 
 def _collect_clients(device: dict[str, Any]) -> None:
     """
-    Прочитать клиентов площадки в той же сессии, что и всё остальное.
+    Read site clients in the same session used for the other checks.
 
-    Отдельного подключения не создаётся: три команды в уже открытом
-    соединении. На слабом канале это дешевле, чем кажется, а вопрос
-    «куда воткнут этот кабель» возникает регулярно.
+    No separate connection is opened: three commands use the existing
+    connection. This is less expensive on a weak link than it may seem, and
+    "where is this cable plugged in?" is a common question.
     """
     from . import clients as client_list
 
@@ -271,17 +271,17 @@ def _collect_clients(device: dict[str, Any]) -> None:
 
     if rows:
         client_list.save(device["id"], rows)
-        log.info("%s: %d clients", device.get("name"), len(rows))
+        log.debug("%s: %d clients", device.get("name"), len(rows))
 
 
 def _collect_inventory(device: dict[str, Any]) -> None:
     """
-    Прочитать паспорт точки: порты, сервисы, соседей, датчики.
+    Read the device inventory: ports, services, neighbors, and sensors.
 
-    В той же сессии и только в полном опросе. Это четыре команды поверх
-    уже открытого соединения, а быстрая проверка доступности должна
-    оставаться быстрой: на тайговом канале лишний обмен в каждом
-    минутном цикле обходится дороже, чем свежесть этих сведений стоит.
+    This runs in the same session and only during a full poll. It adds four
+    commands to the existing connection; quick availability checks must stay
+    quick, since extra traffic on a remote link every minute costs more than
+    the freshness of this data is worth.
     """
     from . import inventory
 
@@ -297,7 +297,7 @@ def _collect_inventory(device: dict[str, Any]) -> None:
 
 
 def _collect_metrics(device: dict[str, Any], info: dict[str, str]) -> None:
-    """Сохранить точку временного ряда: загрузка CPU и свободная память."""
+    """Save one time-series sample of CPU load and free memory."""
     cpu = info.get("cpu_load")
     free = info.get("free_memory_bytes") or ""
     try:
@@ -319,10 +319,10 @@ def _collect_metrics(device: dict[str, Any], info: dict[str, str]) -> None:
 
 def _collect_traffic(device: dict[str, Any]) -> None:
     """
-    Снять счётчики интерфейсов в той же сессии, что и всё остальное.
+    Read interface counters in the same session as the other checks.
 
-    Аплинк определяется один раз и запоминается в карточке: маршруты
-    спрашиваем только пока не знаем, через что точка ходит наружу.
+    Determine the uplink once and store it in the device record. Read routes
+    only until the interface used for outbound traffic is known.
     """
     from . import traffic
 
@@ -343,10 +343,10 @@ def _collect_traffic(device: dict[str, Any]) -> None:
 
 def _latency_targets(device: dict[str, Any]) -> list[tuple[str, str]]:
     """
-    Список целей пинга для устройства: пары (адрес, подпись).
+    Return ping targets for a device as (address, label) pairs.
 
-    Свои цели устройства перекрывают общие. Шлюз добавляется автоматически,
-    если он определён и включён соответствующий параметр.
+    Device-specific targets override the global list. Add the gateway
+    automatically when it is known and the corresponding setting is enabled.
     """
     own = [t.strip() for t in str(device.get("latency_targets") or "").split(",") if t.strip()]
     targets = [_split_target(t) for t in (own or settings.latency_targets)]
@@ -360,10 +360,10 @@ def _latency_targets(device: dict[str, Any]) -> list[tuple[str, str]]:
 
 def _split_target(value: str) -> tuple[str, str]:
     """
-    Разобрать запись цели «адрес=подпись».
+    Parse a target entry in the form "address=label".
 
-    Подпись необязательна, но с ней таблица читается куда лучше:
-    «10.0.0.1 (хаб)» понятнее, чем голый адрес.
+    The label is optional, but makes the table easier to read:
+    "10.0.0.1 (hub)" is clearer than a bare address.
     """
     address, _, label = str(value).partition("=")
     return address.strip(), label.strip()
@@ -371,14 +371,14 @@ def _split_target(value: str) -> tuple[str, str]:
 
 def _target_is_mute(device_id: int, target: str) -> bool:
     """
-    Стоит ли перестать пинговать эту цель.
+    Determine whether this target should temporarily stop being pinged.
 
-    Многие провайдеры блокируют ICMP к своему шлюзу. Такая цель показывает
-    ровно 100% потерь всегда — это не деградация канала, а просто молчащий
-    адрес. Толку от него нет, а в таблице он забивает собой настоящие проблемы.
+    Many providers block ICMP to their gateway. Such a target always shows
+    100% packet loss; this is a silent address, not a degraded link. It adds no
+    value and can obscure actual problems in the table.
 
-    Правило: если подряд идут одни неудачи и **ни разу** за всю историю ответа
-    не было — пропускаем. Раз в час пробуем снова: вдруг ICMP включили.
+    Rule: if every check has failed and the target has **never** responded,
+    skip it. Retry once an hour in case ICMP has been enabled.
     """
     row = query_one(
         "SELECT COUNT(*) AS total, "
@@ -390,11 +390,11 @@ def _target_is_mute(device_id: int, target: str) -> bool:
     if row is None or not row["total"]:
         return False
     if row["answered"]:
-        return False                       # цель отвечала — продолжаем следить
+        return False                       # It has responded; keep monitoring.
     if row["total"] < MUTE_AFTER_FAILURES:
-        return False                       # ещё не убедились
+        return False                       # Not enough failures yet.
 
-    # Раз в час даём цели шанс: вдруг ICMP разрешили
+    # Give the target another chance once an hour in case ICMP was enabled.
     last = _parse_ts(row["last_ts"])
     if last is None:
         return False
@@ -402,8 +402,8 @@ def _target_is_mute(device_id: int, target: str) -> bool:
 
 
 def _check_latency(device: dict[str, Any], mt: MikroTik) -> None:
-    """Пропинговать цели с устройства и записать результат."""
-    # Шлюз узнаём один раз и запоминаем — маршрут меняется редко
+    """Ping the configured targets from the device and save the results."""
+    # Determine and store the gateway once; routes rarely change.
     if settings.latency_ping_gateway and not str(device.get("gateway") or "").strip():
         gateway = mt.default_gateway()
         if gateway:
@@ -412,7 +412,7 @@ def _check_latency(device: dict[str, Any], mt: MikroTik) -> None:
 
     now = utcnow()
     for target, label in _latency_targets(device):
-        # Молчащие цели не пингуем без конца — см. пояснение в _target_is_mute
+        # Avoid endlessly pinging silent targets; see _target_is_mute.
         if _target_is_mute(device["id"], target):
             continue
         try:
@@ -431,18 +431,18 @@ def _check_latency(device: dict[str, Any], mt: MikroTik) -> None:
             )
 
 
-#: Как часто перепроверять оператора. Он меняется раз в жизни (сменили
-#: симку, переехали на другого провайдера), поэтому спрашивать каждый
-#: полный опрос незачем, тем более что часть ответов идёт из интернета.
+#: How often to refresh the carrier. It rarely changes (for example, after
+#: changing the SIM or switching providers), so checking on every full poll is unnecessary,
+#: especially because some lookups use the internet.
 OPERATOR_REFRESH_HOURS = 24
 
 
 def _collect_operator(device: dict[str, Any]) -> None:
     """
-    Узнать, чей канал у точки: спросить модем, при нужде реестр адресов.
+    Identify the device's carrier from the modem or, if needed, an address registry.
 
-    Раз в сутки: оператор меняется примерно никогда, а поход в реестр
-    стоит времени и требует интернета.
+    Refresh daily: carriers rarely change, and registry lookups take time and
+    require internet access.
     """
     from . import operator
 
@@ -460,16 +460,16 @@ def _collect_operator(device: dict[str, Any]) -> None:
         return
 
     if not name:
-        # Причину помним: пустая колонка без объяснения выглядит как
-        # сломанная возможность. Заодно не спрашиваем снова каждый час
+        # Keep the reason so an empty column does not look broken. Also avoid
+        # repeating the lookup every hour.
         operator.remember_miss(device["id"], note)
         log.debug("Operator not identified for %s: %s", device.get("host"), note)
 
 
 def _full_poll(device: dict[str, Any]) -> tuple[bool, str]:
-    """Полный опрос с обновлением версии, uptime и прочего — в той же сессии."""
+    """Full poll that refreshes version, uptime, and other data in one session."""
     if settings.monitor_probe_method == "tcp":
-        # Режим без постоянных сессий: подключаемся разово
+        # Without persistent sessions, connect only for this poll.
         try:
             with MikroTik(device, decrypt(device["password_enc"])) as mt:
                 info = mt.system_info()
@@ -498,28 +498,28 @@ def _full_poll(device: dict[str, Any]) -> tuple[bool, str]:
     return alive, error
 
 
-# ------------------------------------------------------------- применение
+# --------------------------------------------------------------- application
 def apply_result(device: dict[str, Any], alive: bool, error: str = "",
                  threshold: int | None = None) -> None:
     """
-    Обновить статус устройства с учётом выдержки на падении.
+    Update a device status using the configured failure threshold.
 
-    Падение засчитывается после нескольких промахов подряд, возврат — с
-    первого же успешного ответа. Используется и монитором, и воркером задач,
-    поэтому публичная.
+    Mark a device down only after several consecutive misses, and restore it
+    after the first successful response. Both the monitor and job worker use
+    this public function.
 
-    Выдержки на подъёме здесь намеренно нет. Она была, и оказалась вредной:
-    достаточно одного промаха в канале с потерями, чтобы счётчик удачных
-    проверок обнулился, и точка, доступная девять минут из десяти, висела
-    «офлайн» бессрочно. Панель, которая врёт про доступность, хуже шумной
-    истории.
+    There is intentionally no recovery threshold. It proved harmful: one
+    missed check on a lossy link could reset the successful-check counter,
+    leaving a device that was reachable nine minutes out of ten marked
+    "offline" indefinitely. A panel that misreports availability is worse
+    than a noisy history.
 
-    Дребезг гасится не здесь, а в истории: короткие пропадания записываются
-    как моргание и не идут в простой (см. MONITOR_MIN_OUTAGE).
+    Flapping is handled in the history instead: short outages are recorded as
+    flaps and excluded from downtime (see MONITOR_MIN_OUTAGE).
 
-    :param threshold: сколько промахов подряд нужно для «оффлайн».
-        Воркер передаёт 1: он делает полноценное подключение, и если оно не
-        удалось — это уже достоверный факт, а не подозрение.
+    :param threshold: consecutive misses required to mark a device offline.
+        The worker passes 1 because it makes a full connection; a failed
+        connection is conclusive rather than a suspicion.
     """
     if threshold is None:
         threshold = settings.monitor_fail_threshold
@@ -527,11 +527,11 @@ def apply_result(device: dict[str, Any], alive: bool, error: str = "",
     previous = device.get("status") or "unknown"
     now = utcnow()
 
-    # Второе мнение о недоступной по API точке. Статус означает «точка
-    # доступна», а не «панель может ей управлять»: человеку в первую
-    # очередь важно, работает ли площадка. Роутер, который пингуется,
-    # но не пускает по API, это проблема связи или сервиса, а не повод
-    # объявлять точку упавшей и будить ночью.
+    # Get a second opinion when the API is unreachable. Status means the device
+    # itself is reachable, not that the panel can manage it: operators first
+    # need to know whether the site is up. A router that answers ping but not
+    # the API indicates a link or service problem, not a reason to mark the
+    # site down and wake someone at night.
     ping = None if alive else _icmp_answer(device)
     reachable = bool(alive) or ping is True
 
@@ -539,7 +539,8 @@ def apply_result(device: dict[str, Any], alive: bool, error: str = "",
         new_status, streak = "online", 0
     else:
         streak = int(device.get("fail_streak") or 0) + 1
-        # До достижения порога сохраняем прежний статус — точка «под подозрением»
+        # Keep the previous status until the threshold is reached; the device is
+        # only suspected to be down.
         new_status = "offline" if streak >= threshold else previous
 
     changed = new_status != previous
@@ -553,9 +554,9 @@ def apply_result(device: dict[str, Any], alive: bool, error: str = "",
             (now, now, now, now if changed else None, now, device["id"]),
         )
     elif reachable:
-        # Точка на связи, но панель ею не управляет. Это отдельное
-        # состояние, и путать его с падением нельзя: ехать никуда не надо,
-        # надо чинить канал, туннель или сервис на роутере.
+        # The device is reachable, but the panel cannot manage it. This is a
+        # distinct state and must not be confused with an outage: the link,
+        # tunnel, or router service needs attention.
         execute(
             "UPDATE devices SET status='online', fail_streak=0, last_seen=?, last_check=?, "
             "last_error=?, api_ok=0, icmp_ok=1, icmp_at=?, "
@@ -579,10 +580,10 @@ def apply_result(device: dict[str, Any], alive: bool, error: str = "",
 
 def _icmp_answer(device: dict[str, Any]) -> bool | None:
     """
-    Пингнуть точку с сервера панели. None значит «спросить не удалось».
+    Ping the device from the panel server. None means the check could not run.
 
-    Пинг стоит секунду и делается только для тех, кто не ответил по API,
-    то есть в обычный день не делается вовсе.
+    A ping takes about a second and is used only when the API does not respond,
+    so it normally does not run at all.
     """
     if not settings.icmp_check_enabled:
         return None
@@ -590,24 +591,23 @@ def _icmp_answer(device: dict[str, Any]) -> bool | None:
         from . import icmp
 
         return icmp.alive(str(device.get("host") or ""))
-    except Exception as exc:  # noqa: BLE001 - подсказка не важнее самой проверки
+    except Exception as exc:  # noqa: BLE001 - diagnostics must not break the check.
         log.debug("Ping failed for %s: %s", device.get("host"), exc)
         return None
 
 
 def _record_event(device: dict[str, Any], status: str, reason: str) -> None:
     """
-    Записать смену статуса в историю и в лог сервера.
+    Record a status change in the history and server log.
 
-    Короткое пропадание помечается как моргание: и запись о падении, и
-    запись о возврате получают признак `short`. Такие пары не идут ни
-    в простой, ни в ленту событий, но остаются в базе и считаются в списке
-    моргающих точек.
+    A short outage is marked as a flap: both the down and recovery records get
+    the `short` flag. These pairs do not count toward downtime or appear in the
+    event feed, but remain in the database and are counted in the flapping
+    devices list.
 
-    Так решается задача, ради которой всё затевалось: цифра простоя за сутки
-    перестаёт складываться из секундных провалов, а история не забивается
-    сотнями строк. При этом статус остаётся честным: точка на связи —
-    значит на связи.
+    This prevents brief failures from inflating daily downtime or filling the
+    history with hundreds of rows, while keeping the current status accurate:
+    a reachable device remains online.
     """
     downtime = None
     if status == "online":
@@ -624,8 +624,9 @@ def _record_event(device: dict[str, Any], status: str, reason: str) -> None:
     )
 
     if short:
-        # Помечаем и парное падение: поодиночке они бессмысленны, а искать
-        # пару при каждом расчёте простоя дороже, чем поставить признак один раз
+        # Mark the matching outage too. Each entry is meaningless on its own,
+        # and finding the pair during every downtime calculation costs more
+        # than setting this flag once.
         execute(
             "UPDATE status_events SET short = 1 WHERE id = ("
             "  SELECT id FROM status_events WHERE device_id = ? AND status = 'offline' "
@@ -645,7 +646,7 @@ def _record_event(device: dict[str, Any], status: str, reason: str) -> None:
 
 
 def _seconds_since(value: str | None) -> int | None:
-    """Сколько секунд прошло с момента, записанного в БД."""
+    """Return the seconds elapsed since the timestamp stored in the database."""
     if not value:
         return None
     try:
@@ -671,16 +672,16 @@ def _human_duration(seconds: int | None) -> str:
     return f"{sec} s"
 
 
-#: Область видимости пользователя: кусок SQL и его параметры.
-#: Пустая пара означает «виден весь парк» — так работают фоновые вызовы.
+#: User visibility scope: an SQL fragment and its parameters.
+#: An empty pair means the entire fleet is visible, as for background calls.
 Scope = tuple[str, list[Any]]
 NO_SCOPE: Scope = ("", [])
 
 def recent_events(limit: int = 20, scope: Scope = NO_SCOPE) -> list[Any]:
-    """Последние смены статуса — для дашборда."""
+    """Return recent status changes for the dashboard."""
     where, params = scope
     if where:
-        # События хранят device_id, поэтому фильтруем подзапросом по устройствам
+        # Events store device_id, so filter them with a device subquery.
         return query(
             "SELECT * FROM status_events WHERE short = 0 AND device_id IN "
             f"(SELECT d.id FROM devices d WHERE 1=1{where}) "
@@ -692,7 +693,7 @@ def recent_events(limit: int = 20, scope: Scope = NO_SCOPE) -> list[Any]:
 
 
 def device_events(device_id: int, limit: int = 20) -> list[Any]:
-    """История доступности одного устройства."""
+    """Return the availability history for one device."""
     return query(
         "SELECT * FROM status_events WHERE device_id = ? ORDER BY id DESC LIMIT ?",
         (device_id, limit),
@@ -702,29 +703,29 @@ def device_events(device_id: int, limit: int = 20) -> list[Any]:
 def availability(hours: int = 24, scope: Scope = NO_SCOPE,
                  until: datetime | None = None) -> list[dict[str, Any]]:
     """
-    Доступность каждого устройства за последние `hours` часов.
+    Return each device's availability over the last `hours` hours.
 
-    Считается по журналу событий: складываем все промежутки, когда устройство
-    было недоступно, и делим на длину окна.
+    Calculate it from the event history by summing all periods when a device
+    was unavailable and dividing by the window length.
 
-    Тонкости, которые приходится учитывать:
+    Details to account for:
 
-    * событие «поднялось» несёт длительность простоя (downtime), но простой
-      мог начаться ещё до начала окна — тогда обрезаем его по границе;
-    * если точка лежит прямо сейчас, незакрытый простой считаем до текущего
-      момента;
-    * если событий не было вовсе, точка всё окно провела в текущем статусе;
-    * точка, заведённая внутри окна, до своего появления не наблюдалась.
-      Отсутствие падений там не значит, что их не было: панель туда просто
-      не смотрела. Поэтому окно каждой точки начинается не раньше, чем она
-      появилась в панели, и рядом с процентом едет `covered` — какую долю
-      периода наблюдение вообще покрыло. Без этого точка, добавленная
-      вчера, показывала в месячном отчёте безупречные сто процентов.
+    * A recovery event includes the downtime duration, but the outage may have
+      started before the window; in that case, clip it to the window boundary.
+    * If a device is currently down, count its open outage through the present.
+    * If there are no events, the device stayed in its current status for the
+      entire window.
+    * A device added during the window was not monitored before it appeared.
+      No recorded outage does not mean none occurred; the panel was not
+      watching it. Start each device's window no earlier than its creation
+      time, and return `covered` to show what fraction of the period was
+      observed. Otherwise, a device added yesterday would appear to have had
+      perfect availability in a monthly report.
     """
     window = max(1, hours) * 3600
-    # `until` это правая граница окна. По умолчанию сейчас, но отчёт умеет
-    # и за прошлый месяц: там границей будет дата из формы, а не текущий
-    # момент, иначе «с 1 по 7» посчиталось бы по сегодняшний день
+    # `until` is the right edge of the window. It defaults to now, but reports
+    # can cover a past period; then use the date from the form, or a report for
+    # the first through the seventh would be calculated through today.
     now = until or datetime.now(timezone.utc)
     since = now - timedelta(seconds=window)
     since_text = since.strftime("%Y-%m-%d %H:%M:%S")
@@ -736,8 +737,7 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
         f"WHERE d.enabled = 1{scope[0]} ORDER BY d.name COLLATE NOCASE",
         tuple(scope[1]),
     )
-    # Моргания в расчёт не берём: они для того и помечены, чтобы цифра
-    # простоя не складывалась из секундных провалов
+    # Exclude flaps so brief failures do not inflate the downtime figure.
     until_text = now.strftime("%Y-%m-%d %H:%M:%S")
     events = query(
         "SELECT device_id, status, downtime, ts FROM status_events "
@@ -764,8 +764,8 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
         down_seconds = 0
         outages = 0
 
-        # Левая граница именно этой точки. Обычно совпадает с началом окна,
-        # но у недавно заведённой точки наблюдение началось позже
+        # This device's left boundary is usually the window start, but
+        # monitoring began later for recently added devices.
         watched = max(since, _parse_ts(device["created_at"]) or since)
         observed = max(0, int((now - watched).total_seconds()))
 
@@ -773,10 +773,10 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
             if event["status"] != "online":
                 outages += 1
                 continue
-            # Подъём: прибавляем простой, обрезав его по обеим границам окна.
-            # Левая нужна всегда: простой мог начаться раньше. Правая нужна
-            # для отчёта за прошедший период: падение, случившееся после его
-            # конца, к этому периоду отношения не имеет
+            # On recovery, add downtime clipped to both window boundaries.
+            # The left edge is always needed because the outage may have begun
+            # earlier. The right edge matters for past reports: a later outage
+            # does not belong to the reported period.
             downtime = int(event["downtime"] or 0)
             moment = _parse_ts(event["ts"])
             if moment is not None:
@@ -786,7 +786,7 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
                 downtime = max(0, int((right - left).total_seconds()))
             down_seconds += downtime
 
-        # Незакрытый простой: точка лежит прямо сейчас
+        # An open outage means the device is down right now.
         if device["status"] == "offline":
             changed = _parse_ts(device["status_changed_at"]) or watched
             down_seconds += max(0, int((now - max(changed, watched)).total_seconds()))
@@ -794,8 +794,9 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
                 outages = 1
 
         down_seconds = min(down_seconds, observed)
-        # Процент считается от наблюдавшегося времени, а не от всего окна:
-        # иначе точка, заведённая вчера, «пролежала» весь предыдущий месяц
+        # Calculate the percentage over observed time, not the whole window;
+        # otherwise a device added yesterday would be counted for the whole
+        # previous month.
         percent = round(100.0 * (observed - down_seconds) / observed, 2) \
             if observed else 100.0
 
@@ -811,8 +812,8 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
             "down_seconds": down_seconds,
             "outages": outages,
             "flaps": flaps.get(device["id"], 0),
-            # Наблюдение: с какого момента и какая доля периода им покрыта.
-            # 100 значит «всё окно», 0 — «точки в этом периоде ещё не было»
+            # Observation start and fraction of the period covered:
+            # 100 means the full window; 0 means the device did not yet exist.
             "watched_since": watched,
             "observed_seconds": observed,
             "covered": min(100, int(round(100.0 * observed / window))),
@@ -824,19 +825,18 @@ def availability(hours: int = 24, scope: Scope = NO_SCOPE,
 def outage_intervals(hours: int = 24, scope: Scope = NO_SCOPE,
                      until: datetime | None = None) -> list[dict[str, Any]]:
     """
-    Промежутки недоступности за окно, по одному на каждое падение.
+    Return outage intervals in the window, one for each failure.
 
-    `availability()` отвечает на вопрос «сколько всего», а отчёту нужно
-    «когда именно»: с провайдером разговаривают датами, а не суммами.
-    Источник тот же самый журнал, поэтому суммы сходятся.
+    `availability()` answers "how much in total"; a report also needs to show
+    "when exactly". Providers discuss dates, not just totals. Both use the same
+    event history, so their totals agree.
 
-    Начало простоя нигде не хранится: событие «поднялось» несёт его
-    длительность, и начало получается вычитанием. Простой, начавшийся
-    до окна, обрезается по его границе и помечается `trimmed`, иначе
-    в отчёте за сутки появилась бы дата недельной давности.
+    Outage start times are not stored: the recovery event includes the
+    duration, so the start is calculated by subtraction. An outage that began
+    before the window is clipped to its boundary and marked `trimmed`;
+    otherwise, a daily report could show a date from a week ago.
 
-    Моргания (`short = 1`) не берём: они и помечены для того, чтобы не
-    попадать в отчёты.
+    Exclude flaps (`short = 1`), which are marked to keep them out of reports.
     """
     window = max(1, hours) * 3600
     now = until or datetime.now(timezone.utc)
@@ -883,8 +883,8 @@ def outage_intervals(hours: int = 24, scope: Scope = NO_SCOPE,
         if device is None or moment is None or downtime <= 0:
             continue
         started = moment - timedelta(seconds=downtime)
-        # Обрезаем по обеим границам: простой, дотянувшийся до конца окна,
-        # показываем до конца окна, а не до момента подъёма за его пределами
+        # Clip to both boundaries. If an outage extends beyond the window,
+        # show it through the window end, not through its later recovery.
         add(device, max(started, since), min(moment, now), False, started < since)
 
     for device in devices.values():
@@ -899,11 +899,11 @@ def outage_intervals(hours: int = 24, scope: Scope = NO_SCOPE,
 
 def bucket_step(hours: int) -> int:
     """
-    Длина одного столбика на графике доступности, секунды.
+    Return the duration of one availability-chart bucket, in seconds.
 
-    Шаг подбирается под окно, иначе график перестаёт быть графиком.
-    Часовой отчёт с часовым шагом рисовал два столбика на всё поле,
-    между ними пустоту, и это выглядело поломкой, а не измерением.
+    Choose the step based on the window; otherwise the chart can become
+    unreadable. An hourly report with hourly buckets showed only two bars with
+    empty space between them, which looked broken rather than informative.
     """
     if hours <= 3:
         return 300
@@ -915,27 +915,28 @@ def bucket_step(hours: int) -> int:
 def availability_buckets(hours: int = 24, scope: Scope = NO_SCOPE,
                          until: datetime | None = None) -> list[dict[str, Any]]:
     """
-    Доступность всего парка по отрезкам окна: сутки по часам, остальное по дням.
+    Return fleet availability in time buckets: hourly for one day, daily otherwise.
 
-    Считается как доля «устройство-секунд» в сети от всех возможных. Одна
-    точка, лежавшая весь день, при парке в пятьдесят штук даёт 98 процентов
-    за день, и это честно: столбик показывает масштаб, а не число точек.
+    Calculate the share of possible device-seconds that were online. One
+    device down all day in a fleet of fifty yields 98 percent availability for
+    the day. That is intentional: each bar represents the overall impact, not
+    a count of devices.
 
-    Границы отрезков берутся по местному времени, а не по UTC: отчёт читает
-    человек, и «пятое августа» для него начинается в его полночь.
+    Bucket boundaries use local time rather than UTC: people read the report,
+    and August 5 begins at local midnight.
 
-    Ёмкость отрезка считается по точкам, которые к тому дню уже были
-    заведены. Иначе точка, добавленная сегодня, задним числом улучшала
-    весь месяц: секунды в знаменателе она давала, а падений за то время
-    у неё быть не могло. Отрезки, где не наблюдалось ещё ничего, не
-    рисуются вовсе — столбик в сто процентов там означал бы измерение.
+    Bucket capacity includes only devices that had already been added by that
+    date. Otherwise, a device added today would retrospectively improve the
+    whole month: it would add seconds to the denominator without any chance of
+    having an outage during that time. Do not draw buckets before any device
+    was observed; a 100-percent bar there would imply a measurement.
     """
     window = max(1, hours) * 3600
     now = until or datetime.now(timezone.utc)
     since = now - timedelta(seconds=window)
 
-    # С какого момента наблюдается каждая точка. Пустая дата это старая
-    # запись без отметки о заведении: считаем, что наблюдалась всегда
+    # When each device became observable. A missing date is from an older row
+    # without a creation timestamp, so treat it as having always been observed.
     watched = [
         max(since, _parse_ts(row["created_at"]) or since)
         for row in query(
@@ -953,8 +954,8 @@ def availability_buckets(hours: int = 24, scope: Scope = NO_SCOPE,
     elif step == 3600:
         edge = local_now.replace(minute=0, second=0, microsecond=0)
     else:
-        # Пятиминутки выравниваются по своей границе, иначе подписи
-        # выглядят случайными числами: 21:19, 21:24, 21:29
+        # Align five-minute buckets to their boundaries; otherwise labels look
+        # arbitrary, such as 21:19, 21:24, and 21:29.
         minute = (local_now.minute // 5) * 5
         edge = local_now.replace(minute=minute, second=0, microsecond=0)
 
@@ -981,8 +982,8 @@ def availability_buckets(hours: int = 24, scope: Scope = NO_SCOPE,
         capacity = sum(max(0.0, (end - max(start, moment)).total_seconds())
                        for moment in watched)
         if capacity <= 0:
-            # Ни одна точка тогда ещё не наблюдалась: делить не на что,
-            # и рисовать нечего
+            # No device had been observed yet, so there is nothing to divide by
+            # and nothing to draw.
             continue
         percent = round(100.0 * max(0.0, capacity - down) / capacity, 3)
         buckets.append({
@@ -997,7 +998,7 @@ def availability_buckets(hours: int = 24, scope: Scope = NO_SCOPE,
 
 
 def _parse_ts(value: Any) -> datetime | None:
-    """Строка времени из БД → datetime с зоной UTC."""
+    """Convert a database timestamp string to a UTC datetime."""
     if not value:
         return None
     try:
@@ -1007,7 +1008,7 @@ def _parse_ts(value: Any) -> datetime | None:
 
 
 def summary(scope: Scope = NO_SCOPE) -> dict[str, Any]:
-    """Сводка по парку для страницы мониторинга."""
+    """Return a fleet summary for the monitoring page."""
     row = query_one(
         "SELECT COUNT(*) AS total, "
         "SUM(CASE WHEN status='online'  THEN 1 ELSE 0 END) AS online, "
@@ -1029,9 +1030,9 @@ def summary(scope: Scope = NO_SCOPE) -> dict[str, Any]:
 
 def status_map(scope: Scope = NO_SCOPE) -> list[dict[str, Any]]:
     """
-    Все устройства, сгруппированные по группам — для «карты» статусов.
+    Return all devices grouped for the status map.
 
-    Порядок внутри группы: сначала проблемные, чтобы они не терялись.
+    Within each group, show problematic devices first so they are not missed.
     """
     devices = query(
         "SELECT d.id, d.name, d.host, d.status, d.fail_streak, d.status_changed_at, "
@@ -1062,16 +1063,16 @@ def status_map(scope: Scope = NO_SCOPE) -> list[dict[str, Any]]:
             key=lambda d: (order.get(d["status"], 3), (d["name"] or "").lower())
         )
 
-    # Группы с проблемами — наверх
+    # Put groups with problems first.
     return sorted(groups.values(), key=lambda g: (-g["offline"], g["name"].lower()))
 
 
 def latency_history(device_id: int, hours: int = 24) -> dict[str, list[Any]]:
     """
-    Замеры задержки по каждой цели за период — для графиков.
+    Return latency samples for each target during the period, for charts.
 
-    Цели, убранные из настроек, не показываем: иначе после смены списка
-    на графике ещё сутки болтались бы старые линии.
+    Hide targets removed from settings; otherwise their old lines would remain
+    on the chart for another day after the list changes.
     """
     device = query_one("SELECT id, latency_targets, gateway FROM devices WHERE id = ?", (device_id,))
     active = {t for t, _ in _latency_targets(dict(device))} if device else set()
@@ -1091,7 +1092,7 @@ def latency_history(device_id: int, hours: int = 24) -> dict[str, list[Any]]:
 
 
 def metrics_history(device_id: int, hours: int = 24) -> list[Any]:
-    """Временной ряд загрузки CPU и свободной памяти."""
+    """Return the CPU-load and free-memory time series."""
     return query(
         "SELECT ts, cpu_load, free_memory FROM device_metrics "
         "WHERE device_id = ? AND ts > datetime('now', ?) ORDER BY ts",
@@ -1101,16 +1102,16 @@ def metrics_history(device_id: int, hours: int = 24) -> list[Any]:
 
 def latency_summary(hours: int = 24, scope: Scope = NO_SCOPE) -> dict[str, list[Any]]:
     """
-    Сводка по задержке для страницы мониторинга.
+    Return a latency summary for the monitoring page.
 
-    Результат разделён на две части, и это важно:
+    The result has two distinct parts:
 
-    * ``problems`` — цели, которые отвечают, но с потерями или высокой
-      задержкой. Здесь настоящая деградация канала.
-    * ``mute`` — цели, которые не ответили **ни разу**. Это не проблема сети,
-      а просто адрес, не отвечающий на ICMP (обычное дело для шлюзов
-      провайдеров). Смешивать их с первыми нельзя: сплошные 100% потерь
-      заслоняют собой реальные неполадки.
+    * ``problems`` — targets that respond but have packet loss or high latency.
+      These indicate actual link degradation.
+    * ``mute`` — targets that have **never** responded. This is not a network
+      problem; the address simply does not answer ICMP, which is common for
+      provider gateways. Do not mix them with the first group: constant 100%
+      packet loss would obscure real problems.
     """
     rows = query(
         "SELECT s.device_id, d.name AS device_name, d.host, s.target, s.label, "
@@ -1125,10 +1126,10 @@ def latency_summary(hours: int = 24, scope: Scope = NO_SCOPE) -> dict[str, list[
         (f"-{max(1, hours)} hours", *scope[1]),
     )
 
-    # Замеры по целям, которых в настройках больше нет, показывать незачем.
-    # Иначе после смены LATENCY_TARGETS или отключения пинга шлюзов старые
-    # записи висели бы в таблице до конца периода — выглядит так, будто
-    # настройка не сработала.
+    # Hide samples for targets no longer present in settings. Otherwise, after
+    # LATENCY_TARGETS changes or gateway pinging is disabled, old rows would
+    # remain until the period ends and make it look as if the setting had not
+    # taken effect.
     active = _configured_targets()
     result: list[dict[str, Any]] = []
     for row in rows:
@@ -1136,14 +1137,14 @@ def latency_summary(hours: int = 24, scope: Scope = NO_SCOPE) -> dict[str, list[
         if key not in active:
             continue
         item = dict(row)
-        item["label"] = active[key]      # подпись из настроек, а не из старых замеров
+        item["label"] = active[key]      # Use the current configured label, not a stale sample.
         result.append(item)
 
     problems = [r for r in result if r["answered"]]
     mute = [r for r in result if not r["answered"]]
 
-    # Показываем все точки, а не «худшие N»: таблица сортируется кликом,
-    # и отрезать половину парка без предупреждения — только путать.
+    # Show every device instead of only the "worst N": the table can be sorted
+    # by clicking, and silently omitting half the fleet would be confusing.
     problems.sort(key=lambda r: (-(r["loss"] or 0), -(r["rtt"] or 0)))
     mute.sort(key=lambda r: (r["device_name"] or "").lower())
     return {"problems": problems, "mute": mute}
@@ -1151,12 +1152,12 @@ def latency_summary(hours: int = 24, scope: Scope = NO_SCOPE) -> dict[str, list[
 
 def _configured_targets() -> dict[tuple[int, str], str]:
     """
-    Цели, которые опрашиваются согласно текущим настройкам: (устройство, адрес) → подпись.
+    Return configured ping targets as (device, address) -> label mappings.
 
-    Нужны, чтобы отсеять из отчётов замеры по целям, которые уже убрали
-    из конфигурации, и показать актуальную подпись. Подпись берём отсюда,
-    а не из самих замеров: старые записи могли быть сделаны, когда подписи
-    ещё не было, и один и тот же адрес выглядел бы в таблице по-разному.
+    This filters report samples for targets removed from configuration and
+    supplies the current label. Read labels from settings rather than samples:
+    older samples may predate labels, which would make the same address appear
+    differently in the table.
     """
     result: dict[tuple[int, str], str] = {}
     for device in query(
@@ -1169,10 +1170,10 @@ def _configured_targets() -> dict[tuple[int, str], str]:
 
 def device_timeline(device_id: int, limit: int = 60) -> list[dict[str, Any]]:
     """
-    Единая хронология по устройству.
+    Return a unified timeline for one device.
 
-    Смены статуса, выполненные операции и снятые бэкапы в одной ленте:
-    так сразу видно, например, что падения начались после обновления.
+    Combine status changes, completed operations, and backups in one feed so,
+    for example, it is easy to see whether outages began after an update.
     """
     entries: list[dict[str, Any]] = []
 
@@ -1223,9 +1224,9 @@ def device_timeline(device_id: int, limit: int = 60) -> list[dict[str, Any]]:
 def flapping_devices(hours: int = 24, min_events: int = 4,
                      scope: Scope = NO_SCOPE) -> list[Any]:
     """
-    Точки, которые чаще других меняли статус за последние сутки.
+    Return devices with the most status changes during the last day.
 
-    Помогает отличить «канал моргает» от «оборудование умерло».
+    This helps distinguish a flapping link from failed equipment.
     """
     return query(
         "SELECT device_id, device_name, device_host, COUNT(*) AS events, "

@@ -120,10 +120,12 @@ notification tuning options.
 
 ## Remote access, OTP, and HTTPS
 
-The panel's public status pages can remain open while `ADMIN_NETWORKS`
-restricts all other routes. Set this to trusted networks, not proxy networks
-unless the proxy setup is deliberately secured. The WireGuard machine API
-retains its own token authentication and network restriction.
+`ADMIN_NETWORKS` restricts administrative routes. Public status pages, their
+static assets, the favicon, and the minimal `/healthz` response remain
+accessible outside those networks. Set the allowlist to trusted client
+networks, not proxy networks unless the proxy setup is deliberately secured.
+The WireGuard machine API retains its own token authentication and network
+restriction.
 
 Conditional OTP is opt-in:
 
@@ -144,6 +146,11 @@ The app expects plain HTTP behind a reverse proxy. Set `COOKIE_SECURE=1` and
 configure `TRUSTED_PROXIES` only for proxies you control. Run Uvicorn with
 `--no-proxy-headers`; the supplied launchers already do this. The proxy must
 pass a valid `X-Forwarded-For` chain and prevent clients from spoofing it.
+
+RouterOS API-SSL encrypts the connection, but Tikpilot² does not verify the
+router's TLS certificate. Do not treat API-SSL alone as proof of router
+identity; keep management access on a trusted network and restrict the API
+service to the panel server.
 
 ## Panel backups and troubleshooting
 
