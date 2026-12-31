@@ -48,7 +48,7 @@ from typing import Any, Callable, NamedTuple
 from .config import settings
 from .database import execute, execute_changes, query, query_one, utcnow
 
-log = logging.getLogger("tikpilot.alerts")
+log = logging.getLogger("tikpilot2.alerts")
 
 
 class Metric(NamedTuple):

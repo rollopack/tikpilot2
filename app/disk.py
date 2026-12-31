@@ -33,7 +33,7 @@ from typing import Any
 
 from .config import settings
 
-log = logging.getLogger("tikpilot.disk")
+log = logging.getLogger("tikpilot2.disk")
 
 #: Насколько долго держим посчитанные размеры папок. Обход каталога
 #: с бэкапами полусотни точек стоит заметно дороже, чем statvfs,

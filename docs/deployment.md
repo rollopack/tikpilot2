@@ -26,6 +26,13 @@ front of it or deliberately configure `DOCKER_BIND_ADDRESS` and
 administrative routes open to every network that can reach the listener and
 logs a warning.
 
+Docker also publishes the RouterOS syslog listeners on UDP and TCP port `5514`
+by default. Restrict Docker-published traffic to router sources with host
+network rules. The collector accepts registered device addresses and
+explicitly allowed sources; `SYSLOG_NETWORKS` adds trusted source CIDRs. Check
+the source address that reaches the container before adding a narrow CIDR to
+that setting.
+
 For upgrades, stop the container and make `data/` writable by UID/GID `10001`
 before rebuilding. The bootstrap `ADMIN_PASSWORD` applies only when creating
 the first account; change an existing password in **Settings → Access**.
@@ -94,6 +101,9 @@ corresponding `.env` values. Keep `.env` and the contents of `data/` private.
 | `MAX_WORKERS` | `12` | Concurrent device operations; use one Uvicorn process. |
 | `API_TIMEOUT` / `FTP_TIMEOUT` | `10` / `30` | Router API and backup timeouts, seconds. |
 | `BACKUP_TRANSPORT` | `auto` | `auto` (SFTP then FTP), `sftp`, or `ftp`. |
+| `SYSLOG_UDP_PORT` / `SYSLOG_TCP_PORT` | `5514` / `5514` | Syslog listener ports; Docker publishes both transports. |
+| `SYSLOG_BIND` | `0.0.0.0` | Address the syslog listeners bind to inside the container. |
+| `SYSLOG_NETWORKS` | empty | Additional CIDRs allowed to send syslog; registered device addresses are accepted separately. |
 | `MONITOR_ENABLED` | `1` | Enable monitoring. |
 | `MONITOR_INTERVAL` / `MONITOR_FULL_INTERVAL` | `60` / `900` | Reachability and full-poll intervals, seconds. |
 | `MONITOR_FAIL_THRESHOLD` | `3` | Misses before marking a device unreachable. |

@@ -30,7 +30,7 @@ from .config import settings
 from .crypto import decrypt
 from .mikrotik import DeviceError, MikroTik
 
-log = logging.getLogger("tikpilot.sessions")
+log = logging.getLogger("tikpilot2.sessions")
 
 # Read-only liveness check; returns one row and changes no device state.
 PING_COMMAND = "/system/identity/print"

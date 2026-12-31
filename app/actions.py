@@ -39,7 +39,7 @@ from .database import execute, utcnow
 from .mikrotik import (DeviceError, MikroTik, _unsupported_routerboard_command,
                        flatten_rows, is_newer, safe_filename)
 
-log = logging.getLogger("tikpilot.actions")
+log = logging.getLogger("tikpilot2.actions")
 
 
 # --------------------------------------------------------------------- models

@@ -47,7 +47,7 @@ from typing import Any, Callable
 from . import __version__
 from .database import query
 
-log = logging.getLogger("tikpilot.attention")
+log = logging.getLogger("tikpilot2.attention")
 
 #: Сколько смен состояния за шесть часов уже считается миганием.
 #: Четыре это два падения и два подъёма: одиночное падение с подъёмом

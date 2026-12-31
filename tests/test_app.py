@@ -3969,7 +3969,7 @@ def test_old_database_is_picked_up_after_rename(tmp_path, caplog):
     saved = os.environ.get("DATA_DIR")
     os.environ["DATA_DIR"] = str(tmp_path)
     try:
-        caplog.set_level("INFO", logger="tikpilot")
+        caplog.set_level("INFO", logger="tikpilot2")
         settings = Settings()
         assert settings.db_path.name == "tikpilot.db"
         assert settings.db_path.exists()
@@ -10555,7 +10555,7 @@ def test_wireguard_m2m_requires_bearer_and_rejects_server_selector(client, route
 
 
 def test_wireguard_m2m_http_rejection_logs_proxy_diagnostics(client, caplog):
-    with caplog.at_level(logging.WARNING, logger="tikpilot.wireguard_api"):
+    with caplog.at_level(logging.WARNING, logger="tikpilot2.wireguard_api"):
         response = client.post(
             "/src/public-api.php?action=create_peer",
             headers={
@@ -12110,7 +12110,7 @@ def test_console_shows_what_the_panel_does(client):
     activity.install()
     activity.clear()
 
-    logging.getLogger("tikpilot.worker").info("console job completed")
+    logging.getLogger("tikpilot2.worker").info("console job completed")
 
     rows = activity.tail(limit=200)
     texts = " | ".join(r["text"] for r in rows)
@@ -12124,12 +12124,12 @@ def test_console_shows_what_the_panel_does(client):
     assert feed["rows"] and feed["last"] == feed["rows"][-1]["id"]
 
     # Опрос по номеру последней строки отдаёт только новое
-    logging.getLogger("tikpilot.worker").info("свежая строка")
+    logging.getLogger("tikpilot2.worker").info("свежая строка")
     again = client.get(f"/api/console?after={feed['last']}").json()
     assert [r["text"] for r in again["rows"]] == ["свежая строка"]
 
     # Фильтр по уровню оставляет только проблемы
-    logging.getLogger("tikpilot.monitor").warning("что-то не так")
+    logging.getLogger("tikpilot2.monitor").warning("что-то не так")
     problems = client.get("/api/console?after=0&level=warning").json()
     assert problems["rows"]
     assert all(r["level"] in ("warning", "error", "critical") for r in problems["rows"])
@@ -12534,6 +12534,9 @@ def test_syslog_survives_a_device_deleted_mid_flight(client, router):
 
     device_id = _add_device(client, router, "syslog-doomed")
     syslog._sources.refresh(force=True)
+
+    # Keep the writer from moving the row into its private batch before flush.
+    syslog.stop()
 
     # Строка принята, пока точка ещё есть
     syslog.receive_for_tests(

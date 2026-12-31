@@ -17,7 +17,7 @@ from ..database import log_audit, query, query_one
 from .deps import render
 
 router = APIRouter()
-log = logging.getLogger("tikpilot.terminal")
+log = logging.getLogger("tikpilot2.terminal")
 
 
 def _device_for(user: dict[str, Any], device_id: int) -> dict[str, Any] | None:

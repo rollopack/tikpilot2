@@ -50,7 +50,7 @@ from .database import execute, query, query_one, save_device_info, utcnow
 from .mikrotik import DeviceError, MikroTik
 from .sessions import pool
 
-log = logging.getLogger("tikpilot.monitor")
+log = logging.getLogger("tikpilot2.monitor")
 
 # Consecutive failed checks required to distinguish an ICMP-silent target
 # from a bad link.

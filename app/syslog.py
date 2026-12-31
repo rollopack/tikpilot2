@@ -52,7 +52,7 @@ from typing import Any
 from .config import settings
 from .database import execute, execute_changes, get_conn, query, query_one, utcnow, write_lock
 
-log = logging.getLogger("tikpilot.syslog")
+log = logging.getLogger("tikpilot2.syslog")
 
 #: Имена уровней важности syslog (RFC 5424). Индекс это само значение.
 SEVERITIES = ("emerg", "alert", "crit", "error", "warning", "notice", "info", "debug")

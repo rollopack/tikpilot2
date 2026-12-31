@@ -21,12 +21,12 @@ def test_successful_session_open_is_logged_at_debug(monkeypatch, caplog):
     }
     pool = sessions.SessionPool()
 
-    with caplog.at_level(logging.DEBUG, logger="tikpilot.sessions"):
+    with caplog.at_level(logging.DEBUG, logger="tikpilot2.sessions"):
         pool._connect(device)
 
     records = [
         record for record in caplog.records
-        if record.name == "tikpilot.sessions" and record.getMessage().startswith("Session opened")
+        if record.name == "tikpilot2.sessions" and record.getMessage().startswith("Session opened")
     ]
     assert len(records) == 1
     assert records[0].levelno == logging.DEBUG
@@ -45,13 +45,13 @@ def test_successful_session_close_summary_is_logged_at_debug(caplog):
     session = FakeSession()
     pool._sessions[17] = session
 
-    with caplog.at_level(logging.DEBUG, logger="tikpilot.sessions"):
+    with caplog.at_level(logging.DEBUG, logger="tikpilot2.sessions"):
         pool.close_all()
 
     assert session.closed
     records = [
         record for record in caplog.records
-        if record.name == "tikpilot.sessions" and record.getMessage() == "Closed sessions: 1"
+        if record.name == "tikpilot2.sessions" and record.getMessage() == "Closed sessions: 1"
     ]
     assert len(records) == 1
     assert records[0].levelno == logging.DEBUG

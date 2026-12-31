@@ -49,6 +49,9 @@ operational history.
   and interface throughput.
 - Scoped user permissions, audit history, Telegram alert digests, and optional
   public status links.
+- Built-in SSH terminal and RouterOS syslog collection over UDP and TCP.
+- Connected-client discovery from DHCP leases, ARP, and bridge host tables.
+- Optional OTP for browser sign-ins outside trusted administrative networks.
 - Background bulk jobs for scripts, API/SSH commands, backups, reboots,
   upgrades, and speed tests.
 - Scheduled and searchable backups, configuration comparison/search, and
@@ -82,18 +85,29 @@ configure the published address deliberately. Set `ADMIN_NETWORKS` to trusted
 CIDRs; leaving it empty allows administrative access from any reachable network
 and logs a warning.
 
+Docker also publishes RouterOS syslog on UDP and TCP port `5514` by default.
+Restrict Docker-published traffic to router sources with host network rules; see
+[deployment and configuration](docs/deployment.md#settings) for source
+allowlisting.
+
 Other installation methods, updates, migrations, HTTPS, OTP, and settings are
 covered in [Deployment and configuration](docs/deployment.md).
 
 ## Connect MikroTik devices
 
 Enable the API and create a dedicated, restricted user. Enable FTP only if
-needed for backup fallback; SFTP over SSH is preferred.
+needed for backup fallback; SFTP over SSH is preferred. The `ssh` policy is
+required for SFTP, SSH commands, and the terminal.
+
+Replace `192.0.2.10/32` below with the panel's actual source address as seen by
+the router. It is a documentation-only example address, not the panel's IP.
+`/ip service set api address=` replaces the API service's existing address
+allowlist, so include any existing allowed CIDRs in the value.
 
 ```rsc
 /ip service set api disabled=no port=8728
 /ip service set api address=192.0.2.10/32
-/user group add name=tikpilot policy=api,read,write,test,ftp,reboot,policy
+/user group add name=tikpilot policy=api,ssh,read,write,test,ftp,reboot,policy
 /user add name=tikpilot group=tikpilot password="StrongPassword" address=192.0.2.10/32
 ```
 
@@ -103,8 +117,8 @@ for policy descriptions and backup transport details.
 
 Load a fleet with **Devices → Import CSV**. Comma and semicolon delimiters are
 auto-detected; recognized columns include `name`, `host`, `username`, `password`,
-`api_port`, `ftp_port`, `ssh_port`, `group`, and `comment`. Groups are created
-when needed.
+`api_port`, `ftp_port`, `ssh_port`, `use_ssl`, `group`, and `comment`. Groups are
+created when needed.
 
 ## Documentation
 

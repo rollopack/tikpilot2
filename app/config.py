@@ -371,7 +371,7 @@ class Settings:
             if source.exists():
                 source.rename(self.db_path.with_name(self.db_path.name + suffix))
 
-        logging.getLogger("tikpilot").info(
+        logging.getLogger("tikpilot2").info(
             "Migrated database from previous project name: %s -> %s",
             legacy.name, self.db_path.name,
         )

@@ -53,7 +53,7 @@ from .config import settings
 from .crypto import decrypt
 from .database import execute, log_audit, query_one, utcnow
 
-log = logging.getLogger("tikpilot.terminal")
+log = logging.getLogger("tikpilot2.terminal")
 
 #: Сколько ждать соединения, приветствия и авторизации.
 #:

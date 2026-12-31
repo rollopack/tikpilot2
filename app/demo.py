@@ -48,7 +48,7 @@ from typing import Any
 from .database import query
 from .mikrotik import safe_filename
 
-log = logging.getLogger("tikpilot.demo")
+log = logging.getLogger("tikpilot2.demo")
 
 #: Имя куки. Режим живёт в браузере того, кто его включил: остальные
 #: в это время работают с настоящими данными и ничего не замечают.

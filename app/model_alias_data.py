@@ -6,7 +6,7 @@ import json
 import logging
 from pathlib import Path
 
-log = logging.getLogger("tikpilot.model_alias_data")
+log = logging.getLogger("tikpilot2.model_alias_data")
 MAX_MODEL_LENGTH = 200
 MAX_ALIAS_LENGTH = 80
 AliasIndex = dict[str, tuple[str, str]]

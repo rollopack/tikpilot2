@@ -1,7 +1,7 @@
 # Screenshots
 
-These files are linked by `README.md` and `README.it.md`; keep the filenames
-stable when replacing an image.
+These files are linked by the root `README.md`; keep the filenames stable when
+replacing an image.
 
 | File | Contents |
 |---|---|

@@ -1,30 +1,25 @@
-"""
-Живая консоль: что панель делает прямо сейчас.
+"""Live console showing what the panel is doing right now.
 
-Обычный журнал сервера лежит в systemd, и чтобы его посмотреть, нужен
-доступ по ssh. Между тем девяносто процентов вопросов к панели звучат
-как «она вообще работает?» и «почему эта точка до сих пор не проверена».
-Ответ на них есть в журнале, и его достаточно показать.
+The server log is usually stored in systemd and requires SSH access to view.
+Many questions about the panel are answered by its log, so the console exposes
+recent entries in the UI.
 
-Как устроено
-------------
+## How it works
 
-К логгеру `tikpilot` подключается обработчик, складывающий записи
-в кольцевой буфер в памяти. Страница опрашивает его и дорисовывает
-появившееся.
+A handler attached to the `tikpilot2` logger stores entries in an in-memory
+ring buffer. The page polls it and renders new entries.
 
-Именно память, а не таблица в базе: строк много, живут они минуты,
-и писать их на диск ради того, чтобы через час удалить, незачем. При
-перезапуске буфер пуст, и это правильно: консоль показывает настоящее,
-а не историю. История падений и задач хранится отдельно и по-настоящему.
+The buffer is in memory rather than the database: entries are short-lived, and
+there is no need to write them to disk only to delete them an hour later. The
+buffer is empty after a restart, which is appropriate because the console
+shows the present, not history. Crash and job history are stored separately.
 
-Про пароли
-----------
+## Passwords
 
-В журнал они попадать не должны, но полагаться на аккуратность каждой
-строчки кода нельзя: достаточно один раз залогировать словарь параметров
-целиком. Поэтому значения после `password`, `private-key` и подобных
-слов вырезаются здесь, на входе в буфер.
+Secrets must not enter the log, but not every log call can be trusted to be
+careful. A parameter dictionary might be logged in full, so values following
+`password`, `private-key`, and similar labels are redacted as entries enter
+the buffer.
 """
 
 from __future__ import annotations
@@ -36,11 +31,11 @@ from collections import deque
 from datetime import datetime, timezone
 from typing import Any
 
-#: Сколько строк держим. Тысячи хватает на несколько минут работы парка
-#: в полсотни точек, а больше на экране всё равно не читают.
+#: Keep enough entries for several minutes of activity across about 50
+#: devices; more would not be practical to read in the UI.
 CAPACITY = 1000
 
-#: Значения этих полей в консоль не попадают ни при каких обстоятельствах.
+#: Values of these fields must never appear in the console.
 _SECRET = re.compile(
     r"((?:password|passwd|pass|private-key|preshared-key|secret|token|key)"
     r"\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|\S+)",
@@ -51,30 +46,30 @@ _lock = threading.Lock()
 _buffer: deque[dict[str, Any]] = deque(maxlen=CAPACITY)
 _counter = 0
 
-#: Понятные названия источников. Имя логгера человеку ничего не говорит,
-#: а «мониторинг» и «задачи» говорят.
+#: Friendly source labels; logger names are less useful to people than
+#: labels such as "monitoring" and "jobs".
 SOURCES = {
-    "tikpilot.audit": "actions",
-    "tikpilot.monitor": "monitoring",
-    "tikpilot.worker": "jobs",
-    "tikpilot.sessions": "sessions",
-    "tikpilot.mikrotik": "devices",
-    "tikpilot": "panel",
+    "tikpilot2.audit": "actions",
+    "tikpilot2.monitor": "monitoring",
+    "tikpilot2.worker": "jobs",
+    "tikpilot2.sessions": "sessions",
+    "tikpilot2.mikrotik": "devices",
+    "tikpilot2": "panel",
 }
 
 
 def hide_secrets(text: str) -> str:
-    """Заменить значения паролей и ключей на звёздочки."""
+    """Replace password and key values with asterisks."""
     return _SECRET.sub(lambda m: m.group(1) + "***", text)
 
 
 def source_name(logger: str) -> str:
-    """Человеческое имя источника записи."""
-    return SOURCES.get(logger, logger.replace("tikpilot.", "") or "panel")
+    """Return a friendly label for a log entry's source."""
+    return SOURCES.get(logger, logger.replace("tikpilot2.", "") or "panel")
 
 
-def add(level: str, message: str, logger: str = "tikpilot") -> dict[str, Any]:
-    """Добавить строку в консоль. Возвращает добавленную запись."""
+def add(level: str, message: str, logger: str = "tikpilot2") -> dict[str, Any]:
+    """Add an entry to the console and return it."""
     global _counter
 
     with _lock:
@@ -93,10 +88,10 @@ def add(level: str, message: str, logger: str = "tikpilot") -> dict[str, Any]:
 def tail(after: int = 0, limit: int = 300, level: str = "",
          needle: str = "") -> list[dict[str, Any]]:
     """
-    Записи новее указанной.
+    Return entries newer than the specified one.
 
-    `after` это номер последней уже показанной строки: страница просит
-    только то, чего у неё нет, и не перерисовывает экран целиком.
+    `after` is the last entry already shown: the page requests only new
+    entries instead of redrawing the entire screen.
     """
     wanted = str(level or "").lower()
     text = str(needle or "").strip().lower()
@@ -116,23 +111,23 @@ def tail(after: int = 0, limit: int = 300, level: str = "",
 
 
 def last_id() -> int:
-    """Номер последней записи: с него страница начинает опрос."""
+    """Return the last entry ID, from which the page starts polling."""
     with _lock:
         return _buffer[-1]["id"] if _buffer else 0
 
 
 def clear() -> None:
-    """Очистить консоль. На саму работу панели никак не влияет."""
+    """Clear the console without affecting panel operation."""
     with _lock:
         _buffer.clear()
 
 
 class BufferHandler(logging.Handler):
     """
-    Обработчик, складывающий записи в кольцевой буфер.
+    Handler that stores entries in a ring buffer.
 
-    Ошибку внутри самого обработчика гасим молча: логирование не должно
-    ронять то, что оно логирует.
+    Errors inside the handler are suppressed so logging cannot interrupt the
+    operation being logged.
     """
 
     def emit(self, record: logging.LogRecord) -> None:
@@ -143,11 +138,11 @@ class BufferHandler(logging.Handler):
 
 
 def install() -> None:
-    """Подключить буфер к логгеру приложения (вызывается на старте)."""
-    logger = logging.getLogger("tikpilot")
-    # Уровень задаём своему логгеру, а не полагаемся на корневой: под
-    # pytest и в некоторых окружениях корневой настроен на WARNING, и
-    # тогда консоль оказывалась пустой при работающей панели.
+    """Attach the buffer to the application logger at startup."""
+    logger = logging.getLogger("tikpilot2")
+    # Set our logger's level directly instead of relying on the root logger:
+    # pytest and some environments configure the root at WARNING, which would
+    # otherwise leave the console empty while the panel is running.
     logger.setLevel(logging.INFO)
     if any(isinstance(h, BufferHandler) for h in logger.handlers):
         return

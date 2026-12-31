@@ -16,7 +16,7 @@ from .deps import pager, render, render_partial, resolve_lang
 
 router = APIRouter()
 
-log = logging.getLogger("tikpilot.pages")
+log = logging.getLogger("tikpilot2.pages")
 
 MONITORING_SECTION_LIMIT = 20
 MONITORING_FIRING_LIMIT = 10
