@@ -17,7 +17,12 @@
 <details class="panel attention {{ attention_level }}">
     <summary>
         <h2>
-            {{ _("Requires attention") }}
+            <span class="attention-heading">
+                <svg class="attention-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <use href="#i-alert"/>
+                </svg>
+                {{ _("Requires attention") }}
+            </span>
             <span class="h2-extra muted">{{ attention | length }} {{ attention | length | plural('item', 'items', 'items') }}</span>
         </h2>
     </summary>

@@ -385,6 +385,17 @@ _MEMORY_MULTIPLIERS = {
 }
 
 
+def _resource_bytes_label(value: int, reference: int) -> str:
+    """Format byte counts with a shared unit chosen from the resource total."""
+    divisor, unit = 1, "B"
+    for candidate, factor in (
+            ("KiB", 1024), ("MiB", 1024 ** 2),
+            ("GiB", 1024 ** 3), ("TiB", 1024 ** 4)):
+        if reference >= factor:
+            divisor, unit = factor, candidate
+    return f"{value / divisor:.1f} {unit}"
+
+
 def _device_resources(device: dict[str, Any]) -> dict[str, int | str | None]:
     """Prepare safe, display-only resource values from the saved device data."""
     try:
@@ -420,6 +431,37 @@ def _device_resources(device: dict[str, Any]) -> dict[str, int | str | None]:
         used_label = f"{used_memory / divisor:.1f} {unit}"
         total_label = f"{total_memory / divisor:.1f} {unit}"
 
+    try:
+        total_space = max(0, int(device.get("total_space") or 0))
+    except (TypeError, ValueError):
+        total_space = 0
+
+    try:
+        free_space = max(0, int(device.get("free_space") or 0))
+    except (TypeError, ValueError):
+        free_space = 0
+
+    space_known = bool(device.get("free_space_known"))
+    if not space_known:
+        disk_free_label = None
+        disk_used_percent = None
+    else:
+        disk_free_label = _resource_bytes_label(
+            min(free_space, total_space) if total_space else free_space,
+            total_space or free_space,
+        )
+        disk_used_percent = (
+            round(
+                (total_space - min(free_space, total_space)) * 100 / total_space
+            )
+            if total_space
+            else None
+        )
+
+    disk_total_label = (
+        _resource_bytes_label(total_space, total_space) if total_space else None
+    )
+
     return {
         "cpu_percent": cpu,
         "memory_used": used_memory,
@@ -427,6 +469,9 @@ def _device_resources(device: dict[str, Any]) -> dict[str, int | str | None]:
         "memory_percent": memory_percent,
         "memory_used_label": used_label,
         "memory_total_label": total_label,
+        "disk_free_label": disk_free_label,
+        "disk_total_label": disk_total_label,
+        "disk_used_percent": disk_used_percent,
     }
 
 

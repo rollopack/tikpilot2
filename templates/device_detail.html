@@ -70,7 +70,7 @@
            target="_blank" rel="noopener noreferrer">WebFig</a>
         {% endif %}
         <button class="btn" onclick="editDevice({{ device.id }})">{{ _("Edit") }}</button>
-        <a class="btn device-back" href="{{ return_to }}">
+        <a class="btn back-button device-back" href="{{ return_to }}">
             <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                 <path d="M19 12H5m7 7-7-7 7-7"/>
             </svg>
@@ -220,6 +220,22 @@
             <div class="device-meter" role="meter" aria-label="{{ _('Memory usage') }}"
                  aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ resources.memory_percent }}">
                 <span style="width:{{ resources.memory_percent }}%"></span>
+            </div>
+            {% endif %}
+        </div>
+        <div class="device-resource">
+            <div class="device-resource-label">
+                <span>{{ _("Disk free") }}</span>
+                <strong>
+                    {% if resources.disk_free_label %}
+                        {{ resources.disk_free_label }}{% if resources.disk_total_label %} / {{ resources.disk_total_label }}{% endif %}
+                    {% else %}—{% if resources.disk_total_label %} / {{ resources.disk_total_label }}{% endif %}{% endif %}
+                </strong>
+            </div>
+            {% if resources.disk_used_percent is not none %}
+            <div class="device-meter" role="meter" aria-label="{{ _('Disk usage') }}"
+                 aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ resources.disk_used_percent }}">
+                <span style="width:{{ resources.disk_used_percent }}%"></span>
             </div>
             {% endif %}
         </div>
@@ -867,6 +883,9 @@
         button.textContent = T('Collecting...');
         try {
             await api(`/api/devices/${deviceId}/inventory`, { method: 'POST' });
+            try {
+                localStorage.setItem('tikpilot-fold-passport', '0');
+            } catch (e) { /* Collection still succeeds when storage is unavailable. */ }
             window.location.reload();
         } catch (err) {
             toast(err.message, 'error');

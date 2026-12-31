@@ -70,7 +70,7 @@
     /* Layout dimensions. The sidebar width is a token because both the
        sidebar and its contents depend on it in expanded and collapsed states. */
     --topbar-h:      48px;
-    --rail-w:        228px;
+    --rail-w:        208px;
     --shadow:        0 2px 8px rgba(20, 40, 36, .08);
     --shadow-lg:     0 8px 28px rgba(20, 40, 36, .16);
     --row-h:         30px;
@@ -164,18 +164,49 @@ a:hover { text-decoration: underline; }
 .brand .mark { display: block; border-radius: 4px; }
 .login-card .head .mark { display: block; margin: 0 auto 8px; border-radius: 8px; }
 
-/* Keep the offline-device count beside the title so it is visible on every
-   page. */
+/* Keep offline status visible on every page without the visual weight of a
+   solid warning badge. */
 .topbar-count {
-    background: var(--err); color: #fff;
-    border-radius: 9px; padding: 0 8px;
-    font-size: 11px; font-weight: 700; line-height: 19px;
-    text-decoration: none;
+    display: inline-flex; align-items: center; gap: 6px;
+    min-height: 27px; padding: 0 9px;
+    border: 1px solid transparent; border-radius: 999px;
+    background: var(--err-soft); color: var(--err);
+    font-size: 11px; font-weight: 600; line-height: 1;
+    text-decoration: none; white-space: nowrap;
 }
-.topbar-count:hover { text-decoration: none; opacity: .9; }
+.topbar-count-dot {
+    width: 6px; height: 6px; flex: 0 0 6px;
+    border-radius: 50%; background: var(--err);
+}
+.topbar-count-number { font-variant-numeric: tabular-nums; font-weight: 700; }
+.topbar-count-label { color: var(--nav-text-dim); font-weight: 500; }
+.topbar-count:hover {
+    border-color: var(--err); text-decoration: none; opacity: 1;
+}
 .topbar .demo-note { padding: 0; }
 
 .topbar-actions { margin-left: auto; display: flex; align-items: center; gap: 4px; }
+.topbar-account {
+    display: flex; align-items: center; min-width: 0; max-width: 240px;
+    padding: 2px 3px 2px 5px;
+    border: 1px solid var(--nav-border); border-radius: 999px;
+    background: var(--nav-bg-2);
+}
+.topbar-account-initial {
+    display: grid; flex: 0 0 26px; width: 26px; height: 26px; place-items: center;
+    border-radius: 50%; background: var(--accent-soft); color: var(--accent);
+    font-size: 11px; font-weight: 700;
+}
+.topbar-user {
+    min-width: 0; flex: 1 1 auto; max-width: 160px;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    margin: 0 10px; color: var(--nav-text); font-size: 12px; font-weight: 600;
+}
+.topbar-account .topbar-logout {
+    flex: 0 0 34px; width: 34px; height: 32px;
+    border-left: 1px solid var(--nav-border);
+    border-radius: 0 999px 999px 0;
+}
 
 /* Icon-only button: a square hit area without a border or fill, highlighted
    on hover. The router panel uses these across the right side of its top bar. */
@@ -223,8 +254,8 @@ a:hover { text-decoration: underline; }
 }
 
 .nav-link {
-    display: flex; align-items: center; gap: 12px;
-    height: 42px; margin: 2px 10px; padding: 0 12px;
+    display: flex; align-items: center; gap: 8px;
+    height: 40px; margin: 1px 5px; padding: 0 8px;
     border: none; background: none; font: inherit; font-size: 14px;
     border-radius: var(--radius-lg);
     color: var(--nav-text);
@@ -288,7 +319,7 @@ a:hover { text-decoration: underline; }
 
     html:not([data-nav="open"]) .nav-link {
         position: relative;
-        width: 42px; margin: 3px auto; padding: 0;
+        width: 42px; margin: 2px auto; padding: 0;
         justify-content: center;
     }
     html:not([data-nav="open"]) .nav-link .label { display: none; }
@@ -439,8 +470,8 @@ a:hover { text-decoration: underline; }
    The count is prominent because it is the first thing people need to know. */
 .panel.attention { border-color: var(--border-strong); }
 .panel.attention > summary {
-    display: flex; align-items: center; gap: 10px;
-    padding: 15px 18px 9px;
+    display: flex; align-items: center; gap: 8px;
+    padding: 10px 14px 6px;
     list-style: none; cursor: pointer;
 }
 .panel.attention > summary::-webkit-details-marker { display: none; }
@@ -461,12 +492,14 @@ a:hover { text-decoration: underline; }
     text-transform: uppercase; letter-spacing: normal;
     color: var(--muted); background: none;
 }
+.attention-heading { display: inline-flex; align-items: center; gap: 7px; }
+.attention-icon { width: 16px; height: 16px; flex: 0 0 16px; }
 .panel.attention.bad > summary h2 { color: var(--err); }
 .panel.attention.warn > summary h2 { color: var(--warn); }
 
 .attn-row {
-    display: flex; align-items: center; gap: 12px;
-    padding: 9px 13px;
+    display: flex; align-items: center; gap: 9px;
+    padding: 6px 10px;
     border-bottom: 1px solid var(--border);
     border-left: 3px solid transparent;
 }
@@ -476,8 +509,8 @@ a:hover { text-decoration: underline; }
 .attn-row.info { border-left-color: var(--muted); }
 
 .attn-count {
-    min-width: 34px; text-align: right;
-    font-size: 19px; font-weight: 700; font-variant-numeric: tabular-nums;
+    min-width: 30px; text-align: right;
+    font-size: 17px; font-weight: 700; font-variant-numeric: tabular-nums;
 }
 .attn-row.bad  .attn-count { color: var(--err); }
 .attn-row.warn .attn-count { color: var(--warn); }
@@ -487,13 +520,13 @@ a:hover { text-decoration: underline; }
 /* Keep long name lists on one line so a list of ten items does not turn into
    a tall stack. The complete list remains available from the link on the right. */
 .attn-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.attn-act { display: flex; align-items: center; gap: 8px; }
+.attn-act { display: flex; align-items: center; gap: 6px; }
 
 @media (max-width: 720px) {
     /* On phones the action moves below the text because three columns do not
        fit in 360px and the names cannot shrink further. */
-    .attn-row { flex-wrap: wrap; gap: 8px; }
-    .attn-count { min-width: 26px; font-size: 17px; }
+    .attn-row { flex-wrap: wrap; gap: 6px; }
+    .attn-count { min-width: 24px; font-size: 16px; }
     .attn-body { flex: 1 1 100%; order: 2; }
     .attn-detail { white-space: normal; }
     .attn-act { order: 3; margin-left: auto; }
@@ -647,6 +680,15 @@ html[data-theme="dark"] .tag-pink   { color:#e493ba; background:#2e1c26; border-
     box-shadow: 0 2px 6px rgba(20, 40, 36, .08);
     text-decoration: none;
     color: var(--text);
+}
+.btn.back-button {
+    background: var(--panel-2);
+    border-color: var(--border);
+}
+.btn.back-button .button-icon { color: var(--accent); }
+.btn.back-button:hover {
+    background: var(--accent-soft);
+    border-color: var(--border-strong);
 }
 .btn:active { background: var(--panel-3); transform: translateY(1px); box-shadow: none; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
@@ -1025,6 +1067,20 @@ dialog.modal::backdrop { background: rgba(20, 28, 36, .55); }
     }
     .brand { padding: 0 12px; font-size: 15px; }
     .lang-switch.top { display: none; }
+    .lang-switch.only-mobile { padding: 8px 10px; }
+    .lang-switch.only-mobile .language-picker { width: 100%; }
+    .lang-switch.only-mobile .language-picker > summary { min-height: 42px; width: 100%; }
+    .lang-switch.only-mobile .language-picker-options {
+        position: static; min-width: 0; margin-top: 4px; box-shadow: none;
+    }
+    .topbar-count { min-height: 25px; gap: 5px; padding: 0 7px; }
+    .topbar-count-label { display: none; }
+    .topbar-account { max-width: 156px; }
+    .topbar-account-initial { flex-basis: 24px; width: 24px; height: 24px; }
+    .topbar-user { max-width: 78px; margin-inline: 7px; font-size: 11px; }
+    .topbar-account .topbar-logout {
+        flex-basis: 32px; width: 32px; height: 30px;
+    }
 
     /* The sidebar becomes a sheet that slides up from the bottom. */
     .sidebar {
@@ -1042,7 +1098,7 @@ dialog.modal::backdrop { background: rgba(20, 28, 36, .55); }
     }
     body.menu-open .sidebar { transform: none; }
     body.menu-open { overflow: hidden; }
-    .nav-link { min-height: 46px; }   /* Thumb-sized target */
+    .nav-link { min-height: 46px; margin-block: 0; }   /* Thumb-sized target */
     .nav-spacer { display: none; }
     /* The sheet already spans the screen, so it needs no width toggle. */
     .nav-toggle { display: none; }
@@ -1137,6 +1193,50 @@ dialog.modal::backdrop { background: rgba(20, 28, 36, .55); }
 
 /* The top-bar switcher sits inline with the icons and has no extra padding. */
 .lang-switch.top { padding: 0; margin-right: 6px; }
+
+.language-picker { position: relative; }
+.language-picker > summary {
+    display: inline-flex; align-items: center; gap: 7px;
+    min-height: 34px; padding: 0 10px;
+    border: 1px solid var(--nav-border); border-radius: 999px;
+    background: var(--nav-bg-2); color: var(--nav-text);
+    font-size: 12px; font-weight: 600; white-space: nowrap;
+    list-style: none; cursor: pointer;
+}
+.language-picker > summary::-webkit-details-marker { display: none; }
+.language-picker > summary > svg {
+    width: 16px; height: 16px; flex: 0 0 16px;
+    fill: none; stroke: var(--nav-text-dim); stroke-width: 1.5;
+    stroke-linecap: round; stroke-linejoin: round;
+}
+.language-picker > summary:hover,
+.language-picker[open] > summary {
+    border-color: var(--border-strong); background: var(--nav-hover);
+}
+.language-picker-chevron {
+    width: 6px; height: 6px; margin: -3px 1px 0 2px;
+    border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor;
+    transform: rotate(45deg); transition: transform .14s ease;
+}
+.language-picker[open] .language-picker-chevron {
+    margin-top: 3px; transform: rotate(225deg);
+}
+.language-picker-options {
+    position: absolute; z-index: 45; top: calc(100% + 6px); right: 0;
+    min-width: 142px; padding: 4px;
+    border: 1px solid var(--nav-border); border-radius: var(--radius);
+    background: var(--panel); box-shadow: var(--shadow-lg);
+}
+.language-option {
+    display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    min-height: 34px; padding: 0 9px; border-radius: 5px;
+    color: var(--text); font-size: 12px; text-decoration: none;
+}
+.language-option:hover { background: var(--panel-2); text-decoration: none; }
+.language-option.current {
+    background: var(--accent-soft); color: var(--accent); font-weight: 600;
+}
+.language-option-check { font-size: 13px; }
 
 .lang-switch .lang.current {
     color: var(--accent);
@@ -1655,8 +1755,24 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 .device-comment { margin-top: 4px; }
 .device-detail-actions { flex-wrap: nowrap; align-items: center; }
 .device-tools { position: relative; }
-.device-tools > summary { list-style: none; cursor: pointer; }
+.device-tools > summary {
+    display: inline-flex; align-items: center; gap: 8px;
+    list-style: none; cursor: pointer;
+}
 .device-tools > summary::-webkit-details-marker { display: none; }
+.device-tools > summary::after {
+    content: ""; width: 7px; height: 7px; flex: 0 0 7px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: translateY(-2px) rotate(45deg);
+    transition: transform .14s ease;
+}
+.device-tools[open] > summary {
+    background: var(--panel-2); border-color: var(--border-strong);
+}
+.device-tools[open] > summary::after {
+    transform: translateY(2px) rotate(225deg);
+}
 .device-tools-menu {
     position: absolute; z-index: 20; top: calc(100% + 6px); right: 0;
     min-width: 170px; padding: 5px;
@@ -1676,6 +1792,10 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 .device-detail-sections > .panel,
 .device-detail-sections > .grid { margin-bottom: 12px; }
 .device-detail-sections > .grid > .panel { margin-bottom: 0; }
+.device-detail-sections .panel > h2.foldable { justify-content: flex-start; }
+.device-detail-sections .panel > h2.foldable .h2-extra:last-child {
+    margin-inline-start: auto;
+}
 .device-summary-card {
     min-width: 0; padding: 14px;
     border: 1px solid var(--border); border-radius: var(--radius-lg);
