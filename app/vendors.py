@@ -50,7 +50,7 @@ from typing import Any, Iterable
 
 from .config import BASE_DIR, settings
 
-log = logging.getLogger("tikpilot.vendors")
+log = logging.getLogger("tikpilot2.vendors")
 
 #: Короткий список, который едет вместе с программой.
 BUNDLED_PATH = BASE_DIR / "app" / "vendors.json"

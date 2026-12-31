@@ -8,6 +8,10 @@ services:
       # Bind locally by default; set DOCKER_BIND_ADDRESS=0.0.0.0 only when
       # external access is intended and appropriately restricted.
       - "${DOCKER_BIND_ADDRESS:-127.0.0.1}:${DOCKER_PORT:-8080}:8080"
+      # RouterOS syslog. Restrict Docker-published traffic to router sources;
+      # the application also checks each incoming source address.
+      - "${SYSLOG_UDP_PORT:-5514}:${SYSLOG_UDP_PORT:-5514}/udp"
+      - "${SYSLOG_TCP_PORT:-5514}:${SYSLOG_TCP_PORT:-5514}/tcp"
     # Pass all settings from the adjacent .env file into the container.
     # Without env_file, only the variables listed below would be passed;
     # this would omit settings such as ADMIN_NETWORKS and LATENCY_TARGETS.

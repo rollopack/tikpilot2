@@ -41,7 +41,7 @@ from typing import Any
 from .config import BASE_DIR, settings
 from .database import execute_changes, query, query_one, utcnow
 
-log = logging.getLogger("tikpilot.operator")
+log = logging.getLogger("tikpilot2.operator")
 
 #: Источник сведений. Ручной сильнее всех, дальше по точности.
 MANUAL = "manual"

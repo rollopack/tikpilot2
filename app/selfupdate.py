@@ -35,7 +35,7 @@ from typing import Any
 from . import __version__
 from .config import settings
 
-log = logging.getLogger("tikpilot.selfupdate")
+log = logging.getLogger("tikpilot2.selfupdate")
 
 #: Откуда узнаём про выпуски. Публичный адрес, ключей и токенов не нужно.
 RELEASES_API = "https://api.github.com/repos/rollopack/tikpilot2/releases/latest"

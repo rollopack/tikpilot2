@@ -23,7 +23,7 @@ import ipaddress
 import logging
 from typing import Iterable
 
-log = logging.getLogger("tikpilot.access")
+log = logging.getLogger("tikpilot2.access")
 
 #: Paths open to everyone regardless of the network setting: the public status
 #: page and its assets, without which the page would appear broken.

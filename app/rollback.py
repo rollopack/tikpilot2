@@ -53,7 +53,7 @@ from typing import Any
 
 from .database import execute, execute_changes, log_audit, query, query_one, utcnow
 
-log = logging.getLogger("tikpilot.rollback")
+log = logging.getLogger("tikpilot2.rollback")
 
 #: Имя задачи и снимка на устройстве. Одно на все точки: две страховки
 #: одновременно это состояние, в котором никто не разберётся, и вторая

@@ -24,7 +24,7 @@ from ..wireguard_api_tokens import (
 from .deps import render
 from .wireguard_peers import _config_payload, _hub, _interface, _read_state
 
-log = logging.getLogger("tikpilot.wireguard_api")
+log = logging.getLogger("tikpilot2.wireguard_api")
 router = APIRouter()
 _ACTIONS = (
     "create_peer", "check_peer", "regenerate_peer", "delete_peer", "toggle_peer",

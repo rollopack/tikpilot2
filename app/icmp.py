@@ -44,7 +44,7 @@ import shutil
 import subprocess
 import sys
 
-log = logging.getLogger("tikpilot.icmp")
+log = logging.getLogger("tikpilot2.icmp")
 
 #: Сколько ждём ответа. Одна секунда: это не измерение задержки,
 #: а вопрос «ты вообще там есть». Задержку меряет сам роутер.

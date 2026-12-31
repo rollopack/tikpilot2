@@ -43,7 +43,7 @@ from .database import (
 )
 from .mikrotik import DeviceError, MikroTik
 
-log = logging.getLogger("tikpilot.worker")
+log = logging.getLogger("tikpilot2.worker")
 
 FAILURE_LIMIT_STOPPED = "Stopped after reaching the failure limit"
 

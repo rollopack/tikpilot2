@@ -2,6 +2,20 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.7 — Deployment guidance and log names
+
+### Added
+
+- Published the UDP and TCP RouterOS syslog listeners from Docker Compose.
+
+### Changed
+
+- Renamed application loggers to use the `tikpilot2` prefix.
+- Left `PANEL_BASE_URL` empty in the example environment so invitation links
+  use the current panel address until a public URL is configured.
+- Clarified RouterOS policy, API allowlist, syslog source filtering, and CSV
+  import guidance.
+
 ## 1.4.6 — Device details and interface refinements
 
 ### Added

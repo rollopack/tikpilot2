@@ -61,7 +61,7 @@ from .config import settings
 from .crypto import decrypt, encrypt
 from .database import execute, execute_changes, query, query_one, utcnow
 
-log = logging.getLogger("tikpilot.notify")
+log = logging.getLogger("tikpilot2.notify")
 
 #: Адрес API Телеграма. Отдельной константой, чтобы тесты могли
 #: подставить свой сервер и не ходить в интернет.

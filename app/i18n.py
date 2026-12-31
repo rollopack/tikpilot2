@@ -28,7 +28,7 @@ from jinja2.ext import Extension
 
 from .config import BASE_DIR
 
-log = logging.getLogger(__name__)
+log = logging.getLogger("tikpilot2.i18n")
 
 LOCALES_DIR = BASE_DIR / "app" / "locales"
 LEGACY_MESSAGES_PATH = BASE_DIR / "app" / "legacy_messages.json"

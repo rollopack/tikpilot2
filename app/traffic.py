@@ -47,7 +47,7 @@ from .config import settings
 from .database import (execute, execute_changes, get_conn, query, query_one, utcnow,
                        write_lock)
 
-log = logging.getLogger("tikpilot.traffic")
+log = logging.getLogger("tikpilot2.traffic")
 
 #: Поля счётчиков, которые просим у роутера. Меньше полей - меньше байт
 #: в ответе, а интерфейсов на коробке бывает три десятка.

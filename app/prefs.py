@@ -41,7 +41,7 @@ from typing import Any, Callable, NamedTuple
 
 from .config import settings
 
-log = logging.getLogger("tikpilot.prefs")
+log = logging.getLogger("tikpilot2.prefs")
 
 
 class Field(NamedTuple):
