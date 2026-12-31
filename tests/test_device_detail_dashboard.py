@@ -50,6 +50,9 @@ def test_device_resources_calculate_display_values_without_missing_data_defaults
         "cpu_load": "37",
         "free_memory": "8.0 MiB",
         "total_memory": 10 * 1024 ** 2,
+        "free_space": 8 * 1024 ** 2,
+        "free_space_known": 1,
+        "total_space": 32 * 1024 ** 2,
     }) == {
         "cpu_percent": 37,
         "memory_used": 2 * 1024 ** 2,
@@ -57,11 +60,17 @@ def test_device_resources_calculate_display_values_without_missing_data_defaults
         "memory_percent": 20,
         "memory_used_label": "2.0 MiB",
         "memory_total_label": "10.0 MiB",
+        "disk_free_label": "8.0 MiB",
+        "disk_total_label": "32.0 MiB",
+        "disk_used_percent": 75,
     }
     assert _device_resources({
         "cpu_load": "",
         "free_memory": "",
         "total_memory": 0,
+        "free_space": 0,
+        "free_space_known": 0,
+        "total_space": 0,
     }) == {
         "cpu_percent": None,
         "memory_used": None,
@@ -69,6 +78,9 @@ def test_device_resources_calculate_display_values_without_missing_data_defaults
         "memory_percent": None,
         "memory_used_label": None,
         "memory_total_label": None,
+        "disk_free_label": None,
+        "disk_total_label": None,
+        "disk_used_percent": None,
     }
 
 
@@ -87,6 +99,24 @@ def test_device_internet_card_does_not_repeat_ip_inside_operator_details(client,
 
     assert internet_card.count(public_ip) == 1
     assert "LTE -71 dBm" in internet_card
+
+
+def test_device_resources_card_shows_disk_free_and_total_space(client, router):
+    from app.database import execute
+
+    device_id = _add_device(client, router, "dashboard-disk-space")
+    execute(
+        "UPDATE devices SET free_space=?, free_space_known=1, total_space=? WHERE id=?",
+        (8 * 1024 ** 2, 32 * 1024 ** 2, device_id),
+    )
+
+    page = client.get(f"/devices/{device_id}").text
+    resources = page.split("<h2>Resources</h2>", 1)[1].split("</section>", 1)[0]
+
+    assert "Disk free" in resources
+    assert "8.0 MiB / 32.0 MiB" in resources
+    assert 'aria-label="Disk usage"' in resources
+    assert 'aria-valuenow="75"' in resources
 
 
 def test_device_software_card_shows_one_clear_status_per_software(client, router):

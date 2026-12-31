@@ -2,6 +2,26 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.6 — Device details and interface refinements
+
+### Added
+
+- Displayed free and total router disk space in device resources, with a meter
+  for used capacity.
+- Added a language picker that shows the current language and available
+  choices in the desktop header and mobile navigation.
+- Made the offline-device indicator in the header clearer and accessible.
+
+### Changed
+
+- Standardized back-navigation arrows across Jobs, job details, and monitoring
+  reports to match device details.
+
+### Fixed
+
+- Reopened Ports and services after a successful inventory collection, even
+  when the panel had previously been collapsed.
+
 ## 1.4.5 — Dashboard and monitoring overview
 
 ### Fixed

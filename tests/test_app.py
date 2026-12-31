@@ -4650,7 +4650,7 @@ def test_device_detail_returns_to_filtered_device_list(client, router):
     assert f'href="/devices/{device_id}?return_to={encoded_return_to}"' in rows
     assert f'href="{return_to}"' in unescape(detail)
     unsafe_detail = unescape(unsafe_detail)
-    assert 'class="btn device-back" href="/devices">' in unsafe_detail
+    assert 'class="btn back-button device-back" href="/devices">' in unsafe_detail
     assert '<svg class="button-icon"' in unsafe_detail
     assert "Back to list</span>" in unescape(unsafe_detail)
 

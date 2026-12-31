@@ -83,7 +83,12 @@
 <div class="toolbar no-print">
     <button class="go" onclick="window.print()">Print or PDF</button>
     <a href="/monitoring/report?hours={{ hours }}&group_id={{ group_id }}&devices={{ devices_param }}&since={{ since_param }}&until={{ until_param }}">Technical report</a>
-    <a href="/monitoring?hours={{ hours }}">Back to the panel</a>
+    <a class="back-link back-button" href="/monitoring?hours={{ hours }}">
+        <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+            <path d="M19 12H5m7 7-7-7 7-7"/>
+        </svg>
+        <span>{{ _("Back to the panel") }}</span>
+    </a>
 </div>
 
 <form class="picker no-print" method="get" action="/monitoring/summary">

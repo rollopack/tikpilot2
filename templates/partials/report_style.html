@@ -106,6 +106,14 @@
             border: 1px solid var(--border); background: #fff; color: var(--ink);
             text-decoration: none; cursor: pointer;
         }
+        .toolbar a.back-link { display: inline-flex; align-items: center; gap: 6px; }
+        .toolbar .back-link .button-icon {
+            width: 14px; height: 14px; fill: none; stroke: currentColor;
+            stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round;
+        }
+        .toolbar a.back-button { background: var(--soft); }
+        .toolbar .back-button .button-icon { color: var(--accent); }
+        .toolbar a.back-button:hover { border-color: var(--accent); }
         .toolbar .go { background: var(--accent); border-color: var(--accent); color: #fff; }
 
         /* ------------------------------------------------------- выбор охвата */
