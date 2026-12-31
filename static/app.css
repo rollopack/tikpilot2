@@ -378,6 +378,11 @@ a:hover { text-decoration: underline; }
     display: flex; align-items: center; gap: 8px;
 }
 .panel .panel-body { padding: 6px 18px 18px; }
+.panel .backup-schedule-create {
+    margin-top: 14px;
+    padding-top: 18px;
+    border-top: 1px solid var(--border);
+}
 
 /* ---------------------------------------------------- requires attention
 
@@ -1670,10 +1675,32 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
     gap: 0 26px;
     align-items: start;
 }
+/* A single settings group should use the entire panel width. */
+.pref-columns-single { grid-template-columns: minmax(0, 1fr); }
+.pref-columns-single .pref-group .field { max-width: none; }
+.pref-notification-sections {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px 20px;
+    align-items: start;
+}
+.pref-notification-section {
+    min-width: 0;
+    padding: 14px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+}
+.pref-notification-section h3 { margin: 0 0 12px; font-size: 15px; }
+.pref-notification-section .field { max-width: none; }
+.pref-notification-delivery { grid-column: 1 / -1; }
 .pref-group { margin-bottom: 18px; break-inside: avoid; }
 .pref-group .field { max-width: 520px; }
 .settings-operation-panel .pref-columns { grid-template-columns: 1fr; }
 .settings-operation-panel .pref-group .field { max-width: none; }
+
+@media (max-width: 720px) {
+    .pref-notification-sections { grid-template-columns: 1fr; }
+}
 
 /* Transparent full-height chart hit areas let the browser show the <title>
    tooltip; the fill indicates which time interval is under the pointer. */

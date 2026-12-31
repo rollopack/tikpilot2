@@ -1,15 +1,14 @@
 {% extends "settings/layout.html" %}
 {% block tab_body %}
-{# Система: то, куда заходят раз в полгода. Витрина, версия, советы. #}
+{# System settings: showcase mode, version details, and project links. #}
 {% if can("users.manage") %}
 <div class="panel">
     <h2>Panel interface</h2>
     <div class="panel-body">
         {% include "partials/prefs_form.html" %}
 
-        {# Сброс здесь, а не рядом с каждой формой: он снимает всё
-           заданное в панели разом, по всем вкладкам, и такому месту
-           положено быть одно. #}
+        {# Keep reset here rather than beside each form: it clears panel-managed
+           settings across all tabs, so it should have one place. #}
         <form method="post" action="/settings/prefs/reset" style="margin-top:14px">
             <button class="btn" type="submit">Take all settings back from .env</button>
             <div class="hint">
@@ -67,11 +66,13 @@
         <table>
             <tbody>
             <tr><td class="muted" style="width:220px">Tikpilot² version</td><td class="mono">{{ diag.version }}</td></tr>
+            <tr><td class="muted">{{ _("Process started (UTC)") }}</td><td class="mono">{{ diag.process_started_at }}</td></tr>
+            <tr><td class="muted">{{ _("Process uptime") }}</td><td class="mono">{{ diag.process_uptime }}</td></tr>
             <tr><td class="muted">Program directory</td><td class="mono">{{ diag.base_dir }}</td></tr>
             <tr><td class="muted">Database file</td><td class="mono">{{ diag.db_path }}</td></tr>
-            {# Место на диске видно всегда, а не только когда его мало:
-               плашка на дашборде это тревога, а здесь просто факт,
-               по которому видно, как оно расходуется. #}
+            <tr><td class="muted">{{ _("SQLite version") }}</td><td class="mono">{{ diag.sqlite_version }}</td></tr>
+            {# Show disk usage even when space is plentiful: the dashboard
+               highlights low space, while this view shows the ongoing trend. #}
             <tr>
                 <td class="muted">Panel disk</td>
                 <td>
@@ -108,30 +109,4 @@
     </div>
 </div>
 
-<div class="panel">
-    <h2>Security recommendations</h2>
-    <div class="panel-body">
-    <div class="hint" style="margin-bottom:9px">
-        Panel access:
-        {% if diag.admin_networks %}
-            only from networks <span class="mono">{{ diag.admin_networks }}</span>.
-            The public status page remains open to everyone.
-        {% else %}
-            <strong>from anywhere</strong>. If the port is exposed for a public
-            link, set your networks in <span class="mono">ADMIN_NETWORKS</span>;
-            only the status page will remain accessible from outside.
-        {% endif %}
-    </div>
-    <ul class="muted small" style="margin:0;padding-left:18px;line-height:1.9">
-        <li>Create a dedicated Tikpilot² user on each MikroTik with only the required policies
-            (<span class="mono">api, read, write, test, ftp</span>, plus <span class="mono">reboot</span>
-            if reboots are needed) and restrict its <span class="mono">allowed-address</span> to the server IP.</li>
-        <li>Device passwords are encrypted in the database (Fernet). The key is stored in
-            <span class="mono">data/fernet.key</span>; back it up and restrict access to it.</li>
-        <li>Expose the interface only through an HTTPS reverse proxy and set
-            <span class="mono">COOKIE_SECURE=1</span> in <span class="mono">.env</span>.</li>
-        <li>Change the default administrator password immediately after the first sign-in.</li>
-    </ul>
-    </div>
-</div>
 {% endblock %}

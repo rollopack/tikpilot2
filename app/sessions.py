@@ -87,7 +87,7 @@ class SessionPool:
         for session in sessions:
             session.close()
         if sessions:
-            log.info("Closed sessions: %s", len(sessions))
+            log.debug("Closed sessions: %s", len(sessions))
 
     # -------------------------------------------------------------- checks
     def check(self, device: dict[str, Any]) -> tuple[bool | None, str]:
@@ -260,9 +260,9 @@ class SessionPool:
             self._sessions[device_id] = session
             self._auth_backoff.pop(device_id, None)
         self.logins += 1
-        # A device login is rare and important. If this appears every minute,
-        # the session is being dropped; make that visible in the panel log.
-        log.info("Session opened for %s (%s)", device.get("name"), device.get("host"))
+        # Frequent entries indicate dropped sessions; keep this available for
+        # diagnostics without adding routine noise to the panel log.
+        log.debug("Session opened for %s (%s)", device.get("name"), device.get("host"))
         return session
 
     def _forget(self, device_id: int) -> None:

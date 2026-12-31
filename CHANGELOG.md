@@ -2,6 +2,19 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.4 — Quieter logs and clearer security guidance
+
+### Changed
+
+- Moved routine client-count and successful MikroTik session lifecycle
+  messages to DEBUG while keeping monitor-cycle summaries at INFO.
+- Removed the duplicate security recommendations panel and clarified network
+  access and RouterOS API-SSL certificate limitations in the documentation.
+- Added process start time, uptime, and SQLite engine version to system
+  diagnostics.
+- Localized generated alert-rule names.
+- Moved Invitations below Accounts and made the section non-collapsible.
+
 ## 1.4.3 — Safer dashboard jobs and recovery
 
 ### Changed

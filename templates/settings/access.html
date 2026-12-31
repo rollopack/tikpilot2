@@ -196,123 +196,6 @@
     </div>
 </div>
 {% endif %}
-<!-- ---------------------------------------------------------- invitations -->
-{% if can("users.manage") %}
-<div class="panel" data-fold="invites">
-        <h2>{{ _("Invitations") }}
-        <span class="h2-extra muted">{{ _("people create their own account using a one-time link") }}</span>
-    </h2>
-
-    {% if fresh_invite %}
-        {# Show a newly created link prominently because that is why people
-           opened this section. #}
-        <div class="panel-body">
-            <div class="alert ok" style="word-break:break-all">
-                <span class="mono" id="fresh-invite"
-                      data-token="{{ fresh_invite }}">{{ invite_base }}/invite/{{ fresh_invite }}</span>
-                <button class="btn sm" style="margin-left:8px"
-                        onclick="copyInvite('{{ fresh_invite }}')">Copy</button>
-            </div>
-        </div>
-    {% endif %}
-
-    <div class="panel-body">
-        <form method="post" action="/settings/invites" class="grid cols-3">
-            <div class="field">
-                <label for="inv-note">For whom</label>
-                <input type="text" id="inv-note" name="note" autocomplete="off"
-                       placeholder="a name or role to tell invitations apart">
-            </div>
-            <div class="field">
-                <label for="inv-hours">Expires in</label>
-                <select id="inv-hours" name="hours">
-                    <option value="4">4 hours</option>
-                    <option value="24">24 hours</option>
-                    <option value="48" selected>Two days</option>
-                    <option value="168">One week</option>
-                </select>
-            </div>
-            <div class="field">
-                <label>&nbsp;</label>
-                <button class="btn primary" type="submit">Create link</button>
-            </div>
-        </form>
-    </div>
-
-    {% if invites %}
-    <div class="table-wrap">
-        <table>
-            <thead>
-            <tr>
-                <th>For whom</th>
-                <th class="nowrap">State</th>
-                <th class="nowrap">Valid until</th>
-                <th>Invited by</th>
-                <th class="no-sort"></th>
-            </tr>
-            </thead>
-            <tbody>
-            {% for inv in invites %}
-                <tr {% if inv.state != 'live' %}class="muted"{% endif %}>
-                    <td>{{ inv.note or ('no note' | t) }}</td>
-                    <td class="nowrap">
-                        {% if inv.state == 'live' %}
-                            <span class="badge online">active</span>
-                        {% elif inv.state == 'used' %}
-                            <span class="badge">used</span>
-                            <span class="small">{{ inv.used_by }}</span>
-                        {% elif inv.state == 'revoked' %}
-                            <span class="badge unknown">revoked</span>
-                        {% else %}
-                            <span class="badge unknown">expired</span>
-                        {% endif %}
-                    </td>
-                    <td class="nowrap small muted">{{ inv.expires_at | dt }}</td>
-                    <td class="small muted">{{ inv.created_by }}</td>
-                    <td class="nowrap">
-                        {% if inv.state == 'live' %}
-                            <button class="btn sm" onclick="copyInvite('{{ inv.token }}')">Copy</button>
-                            <form method="post" action="/settings/invites/{{ inv.id }}/revoke"
-                                  style="display:inline">
-                                <button class="btn sm danger" type="submit">Revoke</button>
-                            </form>
-                        {% endif %}
-                    </td>
-                </tr>
-            {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% endif %}
-
-    <div class="panel-body">
-        <div class="hint">
-            The link can be used once and stops working after registration.
-            People choose their own password; you cannot see it and should not
-            send it in a message. New accounts start without permissions; grant
-            them using the checkboxes below.
-            <br>
-            Registration is a regular panel page and can only be opened from a
-            trusted network (<span class="mono">ADMIN_NETWORKS</span>). A link
-            sent to the wrong person is useless to them.
-            <br>
-            The link uses the address you are currently using to access the
-            panel. If invitees need a different address, set it explicitly in
-            <span class="mono">PANEL_BASE_URL</span>.
-        </div>
-    </div>
-</div>
-
-<script>
-    // The server builds the full address in invite_base, including
-    // PUBLIC_BASE_URL; an internal 10.x:8080 address is not useful to invitees.
-    async function copyInvite(token) {
-        var link = {{ invite_base | tojson }} + '/invite/' + token;
-        await copyText(link);
-        toast(T('Link copied: ') + link, 'ok');
-    }
-</script>
-{% endif %}
 
 {% if can("settings.view") %}
 <div class="panel">
@@ -478,4 +361,122 @@
     </div>
 </div>
 {% endif %}
+<!-- ---------------------------------------------------------- invitations -->
+{% if can("users.manage") %}
+<div class="panel">
+        <h2>{{ _("Invitations") }}
+        <span class="h2-extra muted">{{ _("people create their own account using a one-time link") }}</span>
+    </h2>
+
+    {% if fresh_invite %}
+        {# Show a newly created link prominently because that is why people
+           opened this section. #}
+        <div class="panel-body">
+            <div class="alert ok" style="word-break:break-all">
+                <span class="mono" id="fresh-invite"
+                      data-token="{{ fresh_invite }}">{{ invite_base }}/invite/{{ fresh_invite }}</span>
+                <button class="btn sm" style="margin-left:8px"
+                        onclick="copyInvite('{{ fresh_invite }}')">Copy</button>
+            </div>
+        </div>
+    {% endif %}
+
+    <div class="panel-body">
+        <form method="post" action="/settings/invites" class="grid cols-3">
+            <div class="field">
+                <label for="inv-note">For whom</label>
+                <input type="text" id="inv-note" name="note" autocomplete="off"
+                       placeholder="a name or role to tell invitations apart">
+            </div>
+            <div class="field">
+                <label for="inv-hours">Expires in</label>
+                <select id="inv-hours" name="hours">
+                    <option value="4">4 hours</option>
+                    <option value="24">24 hours</option>
+                    <option value="48" selected>Two days</option>
+                    <option value="168">One week</option>
+                </select>
+            </div>
+            <div class="field">
+                <label>&nbsp;</label>
+                <button class="btn primary" type="submit">Create link</button>
+            </div>
+        </form>
+    </div>
+
+    {% if invites %}
+    <div class="table-wrap">
+        <table>
+            <thead>
+            <tr>
+                <th>For whom</th>
+                <th class="nowrap">State</th>
+                <th class="nowrap">Valid until</th>
+                <th>Invited by</th>
+                <th class="no-sort"></th>
+            </tr>
+            </thead>
+            <tbody>
+            {% for inv in invites %}
+                <tr {% if inv.state != 'live' %}class="muted"{% endif %}>
+                    <td>{{ inv.note or ('no note' | t) }}</td>
+                    <td class="nowrap">
+                        {% if inv.state == 'live' %}
+                            <span class="badge online">active</span>
+                        {% elif inv.state == 'used' %}
+                            <span class="badge">used</span>
+                            <span class="small">{{ inv.used_by }}</span>
+                        {% elif inv.state == 'revoked' %}
+                            <span class="badge unknown">revoked</span>
+                        {% else %}
+                            <span class="badge unknown">expired</span>
+                        {% endif %}
+                    </td>
+                    <td class="nowrap small muted">{{ inv.expires_at | dt }}</td>
+                    <td class="small muted">{{ inv.created_by }}</td>
+                    <td class="nowrap">
+                        {% if inv.state == 'live' %}
+                            <button class="btn sm" onclick="copyInvite('{{ inv.token }}')">Copy</button>
+                            <form method="post" action="/settings/invites/{{ inv.id }}/revoke"
+                                  style="display:inline">
+                                <button class="btn sm danger" type="submit">Revoke</button>
+                            </form>
+                        {% endif %}
+                    </td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% endif %}
+
+    <div class="panel-body">
+        <div class="hint">
+            The link can be used once and stops working after registration.
+            People choose their own password; you cannot see it and should not
+            send it in a message. New accounts start without permissions; grant
+            them using the checkboxes below.
+            <br>
+            Registration is a regular panel page and can only be opened from a
+            trusted network (<span class="mono">ADMIN_NETWORKS</span>). A link
+            sent to the wrong person is useless to them.
+            <br>
+            The link uses the address you are currently using to access the
+            panel. If invitees need a different address, set it explicitly in
+            <span class="mono">PANEL_BASE_URL</span>.
+        </div>
+    </div>
+</div>
+
+<script>
+    // The server builds the full address in invite_base, including
+    // PUBLIC_BASE_URL; an internal 10.x:8080 address is not useful to invitees.
+    async function copyInvite(token) {
+        var link = {{ invite_base | tojson }} + '/invite/' + token;
+        await copyText(link);
+        toast(T('Link copied: ') + link, 'ok');
+    }
+</script>
+{% endif %}
+
 {% endblock %}

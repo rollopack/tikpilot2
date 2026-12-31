@@ -15,13 +15,31 @@
 {% endif %}
 
     {# Omit the group heading when the surrounding panel already names it. #}
-    <div class="pref-columns">
+    <div class="pref-columns{% if pref_groups | length == 1 %} pref-columns-single{% endif %}">
     {% for group in pref_groups %}
     <div class="pref-group">
         {% if pref_groups | length > 1 %}
         <div class="perm-title">{{ group.name | t }}</div>
         {% endif %}
+        {% if group.name == "Notifications" %}
+        {# Divide notification controls into delivery, schedule, and behavior. #}
+        <div class="pref-notification-sections">
+        {% endif %}
         {% for item in group.fields %}
+        {% if group.name == "Notifications" %}
+            {% if item.key == "NOTIFY_ENABLED" %}
+            <section class="pref-notification-section pref-notification-delivery">
+                <h3>{{ _("Delivery") }}</h3>
+            {% elif item.key == "NOTIFY_DIGEST_MINUTES" %}
+            </section>
+            <section class="pref-notification-section">
+                <h3>{{ _("Timing") }}</h3>
+            {% elif item.key == "NOTIFY_COOLDOWN_MINUTES" %}
+            </section>
+            <section class="pref-notification-section">
+                <h3>{{ _("Alert behavior") }}</h3>
+            {% endif %}
+        {% endif %}
         <div class="field">
             {% if item.kind == "bool" %}
             <label class="check">
@@ -49,6 +67,10 @@
             </div>
         </div>
         {% endfor %}
+        {% if group.name == "Notifications" %}
+            </section>
+        </div>
+        {% endif %}
     </div>
     {% endfor %}
     </div>

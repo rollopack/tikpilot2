@@ -76,6 +76,9 @@ deployment that changes their security impact is still worth reporting.
   directly to the internet.
 * Give the RouterOS API user only the policies it needs and restrict the API
   service to the panel server's address.
+* Tikpilot² encrypts API-SSL connections but does not verify the router's TLS
+  certificate. Treat API-SSL as transport encryption, not router identity
+  verification; retain network and service-address restrictions.
 * Protect `DATA_DIR`, including the database, `fernet.key`, backups, and panel
   archives. Back up the encryption key securely: losing it requires re-entering
   router passwords; exposing it with the database exposes those passwords.

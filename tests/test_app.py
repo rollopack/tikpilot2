@@ -3492,6 +3492,53 @@ def test_settings_are_split_into_tabs(client):
     assert {field.group for field in prefs.FIELDS} == seen
 
 
+def test_alert_default_rule_names_are_translated_but_custom_names_are_preserved(client):
+    from app import alerts
+    from app.database import execute, query_one
+
+    default_rule_id = alerts.save_rule({
+        "metric": "offline", "comparison": "above", "value": 30,
+        "scope_kind": "all",
+    }, "admin")
+    custom_rule_id = alerts.save_rule({
+        "metric": "offline", "comparison": "above", "value": 45,
+        "scope_kind": "all", "name": "Support above 45 min",
+    }, "admin")
+    admin = query_one("SELECT id, lang FROM users WHERE username = 'admin'")
+    original_language = admin["lang"]
+
+    try:
+        execute("UPDATE users SET lang = 'it' WHERE id = ?", (admin["id"],))
+        page = client.get("/settings/alerts")
+
+        assert page.status_code == 200
+        assert "Sito non rispondente sopra 30 min" in page.text
+        assert "Support above 45 min" in page.text
+        assert "Support sopra 45 min" not in page.text
+    finally:
+        execute("UPDATE users SET lang = ? WHERE id = ?",
+                (original_language, admin["id"]))
+        alerts.delete_rule(default_rule_id)
+        alerts.delete_rule(custom_rule_id)
+
+
+def test_notification_preferences_render_distinct_sections(client):
+    page = client.get("/settings/alerts")
+
+    assert page.status_code == 200
+    assert "<h3>Delivery</h3>" in page.text
+    assert "<h3>Timing</h3>" in page.text
+    assert "<h3>Alert behavior</h3>" in page.text
+
+
+def test_invitations_follow_accounts_and_are_not_collapsible(client):
+    page = client.get("/settings/access")
+
+    assert page.status_code == 200
+    assert page.text.index("<h2>Accounts") < page.text.index("<h2>Invitations")
+    assert 'data-fold="invites"' not in page.text
+
+
 def test_system_settings_about_includes_credits_and_release_notes(client):
     """The About section retains project credits and links to the changelog."""
     page = client.get("/settings/system")
@@ -3500,6 +3547,16 @@ def test_system_settings_about_includes_credits_and_release_notes(client):
     assert "Tikpilot by maximdr86" in page.text
     assert "WireGuard Peer Manager" in page.text
     assert 'href="https://github.com/rollopack/tikpilot2/blob/main/CHANGELOG.md"' in page.text
+    assert "Security recommendations" not in page.text
+    assert "Process started (UTC)" in page.text
+    assert "Process uptime" in page.text
+    assert "SQLite version" in page.text
+
+    from app import i18n
+
+    assert i18n.translate("Process started (UTC)", "it") == "Processo avviato (UTC)"
+    assert i18n.translate("Process uptime", "it") == "Tempo di attività del processo"
+    assert i18n.translate("SQLite version", "it") == "Versione di SQLite"
 
 
 def test_saving_one_tab_does_not_switch_off_the_others(client):

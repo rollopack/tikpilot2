@@ -24,8 +24,10 @@
             </tr></thead>
             <tbody>
             {% for rule in rules %}
+                {% set generated_name = rule.metric_label ~ ' ' ~ rule.comparison ~ ' ' ~ ('%g' % rule.value) ~ ' ' ~ rule.unit %}
+                {% set display_name = (rule.name | t) if rule.name == generated_name else rule.name %}
                 <tr>
-                    <td>{{ rule.name }}</td>
+                    <td>{{ display_name }}</td>
                     <td class="mono">
                         {{ rule.metric_label | t }}
                         {% if rule.comparison == 'below' %}&lt;{% else %}&gt;{% endif %}
@@ -44,14 +46,14 @@
                         {% if can("alerts.manage") %}
                             <button class="btn sm btn-icon" type="button"
                                     onclick="toggleRule({{ rule.id }})"
-                                    aria-label="{% if rule.enabled %}{{ _('Disable') }}{% else %}{{ _('Enable') }}{% endif %} {{ rule.name }}"
+                                    aria-label="{% if rule.enabled %}{{ _('Disable') }}{% else %}{{ _('Enable') }}{% endif %} {{ display_name }}"
                                     title="{% if rule.enabled %}{{ _('Disable') }}{% else %}{{ _('Enable') }}{% endif %}">
                                 <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
                                     <use href="{% if rule.enabled %}#i-pause{% else %}#i-play{% endif %}"/>
                                 </svg>
                             </button>
                             <button class="btn sm btn-icon danger" type="button"
-                                    onclick="deleteRule({{ rule.id }}, '{{ rule.name }}')"
+                                    onclick="deleteRule({{ rule.id }}, '{{ display_name }}')"
                                     aria-label="{{ _('Delete') }} {{ rule.name }}"
                                     title="{{ _('Delete') }}">
                                 <svg class="button-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
