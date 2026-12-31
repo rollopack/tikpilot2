@@ -59,6 +59,15 @@ def _self_check() -> None:
         log.error("=" * 70)
 
 
+def _validate_admin_networks() -> None:
+    """Reject a configured allowlist when none of its entries are valid."""
+    if settings.admin_networks_raw.strip() and not settings.admin_networks:
+        raise ValueError(
+            "ADMIN_NETWORKS is set but contains no valid IP addresses or CIDR networks. "
+            "Correct the setting, or leave it empty only if unrestricted access is intentional."
+        )
+
+
 def _warn_if_admin_networks_unrestricted() -> None:
     """Warn clearly when the panel has no network-level access restriction."""
     if not settings.admin_networks:
@@ -72,6 +81,7 @@ def _warn_if_admin_networks_unrestricted() -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     """Initialize the database and background workers; stop them on shutdown."""
+    _validate_admin_networks()
     init_db()
     worker.recover_interrupted_jobs()
     ensure_wireguard_api_schema()

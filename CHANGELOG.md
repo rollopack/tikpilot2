@@ -2,6 +2,14 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.8 — Safer administrative network configuration
+
+### Fixed
+
+- Prevented startup when a non-empty `ADMIN_NETWORKS` value contains no valid
+  IP addresses or CIDR networks, rather than leaving administrative routes
+  unrestricted.
+
 ## 1.4.7 — Deployment guidance and log names
 
 ### Added
