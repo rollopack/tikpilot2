@@ -5,8 +5,8 @@
 {% set period_name = _({1: 'an hour', 24: '24 hours', 168: 'week', 720: 'month'}.get(hours, '24 hours')) %}
 
 <div class="page-head">
-    <div>
-        <h1>Monitoring</h1>
+<div>
+    <h1>Monitoring</h1>
         <div class="sub">
             {% if monitor_on %}
                 {{ _("Check every %(p0)s s", p0=(monitor_state.interval or '—')) }} ·
@@ -31,7 +31,8 @@
     </div>
 </div>
 
-<!-- ------------------------------------------------------------- сводка -->
+<div class="monitoring-page">
+<!-- ------------------------------------------------------------- summary -->
 <div class="grid cols-5">
     <div class="stat info">
         <div class="label">In service</div>
@@ -58,20 +59,27 @@
 </div>
 
 {% if can("alerts.view") %}
-{# Пороги живут здесь, а не отдельной страницей: вопрос «что сейчас
-   плохо» один, и ответ на него должен быть в одном месте. Правила
-   и чаты переехали в настройки, сюда осталось только горящее. #}
-<!-- ------------------------------------------------------------ что горит -->
-<div class="panel">
+{# Alert state stays here because it answers the same "what is wrong now"
+   question. Rules and notification channels remain in settings. #}
+<!-- --------------------------------------------------------- active alerts -->
+<div class="panel" id="firing">
      <h2>Currently over threshold
         <span class="h2-extra">
-            <span class="muted">{{ firing | length }}</span>
+            {{ _("Showing %(p0)s of %(p1)s", p0=visible_firing | length, p1=firing | length) }}
             {% if can("alerts.manage") %}
              · <a href="/settings/alerts">rules and notifications</a>
             {% endif %}
         </span>
     </h2>
-    {% if firing %}
+    {% if firing | length > firing_limit %}
+    <div class="monitoring-section-actions">
+        <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'firing' %}&expand=firing{% endif %}#firing">
+            {% if expand == 'firing' %}{{ _("Show fewer") }}
+            {% else %}{{ _("Show all (%(p0)s)", p0=firing | length) }}{% endif %}
+        </a>
+    </div>
+    {% endif %}
+    {% if visible_firing %}
     <div class="table-wrap">
         <table>
             <thead><tr>
@@ -79,7 +87,7 @@
                 <th class="nowrap">Since</th>
             </tr></thead>
             <tbody>
-            {% for row in firing %}
+            {% for row in visible_firing %}
                 <tr>
                     <td><a href="/devices/{{ row.device_id }}">{{ row.device_name }}</a></td>
                     <td>{{ row.rule_name | t }}</td>
@@ -96,8 +104,8 @@
 </div>
 
 {% if pending %}
-{# Показываем и то, что ещё выдерживается: иначе панель выглядит так,
-   будто она проспала, хотя она как раз считает минуты. #}
+{# Include conditions still within their hold period so users can see that
+   the panel is tracking them rather than missing them. #}
 <div class="panel">
      <h2>Condition holds, but the wait period has not elapsed</h2>
     <div class="table-wrap">
@@ -123,13 +131,13 @@
 {% endif %}
 {% endif %}
 
-<!-- --------------------------------------------------------- карта статусов -->
+<!-- ----------------------------------------------------------- status map -->
 <div class="panel" data-fold="map">
     <h2>
-         Fleet map
+         {{ _("Devices with problems") }}
          <span class="h2-extra muted">
-             updated at <span id="refreshed-at">—</span> ·
-             left-hand colours: green "online", red "unreachable", yellow "misses recorded"
+             {{ _("Updated at") }} <span id="refreshed-at">—</span> ·
+             {{ _("Green online, red unreachable, yellow missed checks") }}
         </span>
     </h2>
     <div class="panel-body" id="status-map">
@@ -137,14 +145,23 @@
     </div>
 </div>
 
-<!-- ------------------------------------------------------------ доступность -->
-<div class="panel" data-fold="uptime">
+<!-- ----------------------------------------------------------- availability -->
+<div class="panel" id="availability" data-fold="uptime">
     <h2>
          Availability over {{ period_name }}
          <span class="h2-extra muted">
-             with no outages: {{ perfect }} of {{ rows | length }}
-        </span>
-    </h2>
+             {{ _("Showing %(p0)s of %(p1)s affected", p0=visible_troubled | length, p1=troubled | length) }}
+             · with no outages: {{ perfect }} of {{ rows | length }}
+         </span>
+     </h2>
+    {% if troubled | length > section_limit %}
+    <div class="monitoring-section-actions">
+        <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'availability' %}&expand=availability{% endif %}#availability">
+            {% if expand == 'availability' %}{{ _("Show fewer") }}
+            {% else %}{{ _("Show all (%(p0)s)", p0=troubled | length) }}{% endif %}
+        </a>
+    </div>
+    {% endif %}
 
     {% if troubled %}
     <div class="table-wrap">
@@ -161,7 +178,7 @@
             </tr>
             </thead>
             <tbody>
-            {% for r in troubled %}
+            {% for r in visible_troubled %}
                 <tr>
                     <td><a href="/devices/{{ r.id }}"><strong>{{ r.name }}</strong></a></td>
                     <td class="mono nowrap">{{ r.host }}</td>
@@ -174,8 +191,8 @@
                         {% set cls = 'bad' if r.uptime_percent < 95 else ('warn' if r.uptime_percent < 99.5 else '') %}
                         <span class="uptime-bar {{ cls }}"><i style="width: {{ r.uptime_percent }}%"></i></span>
                         <strong>{{ r.uptime_percent }}%</strong>
-                        {# Точку могли завести уже внутри окна: процент считается
-                           с этого момента, а не с начала суток или недели #}
+                        {# A device added during the window is measured only
+                           since it was added, not from the window's start. #}
                         {% if r.covered < 100 %}
                          <span class="muted small">over {{ r.covered }}% of the period</span>
                         {% endif %}
@@ -201,20 +218,27 @@
     {% endif %}
 </div>
 
-<!-- --------------------------------------------------------- задержка канала -->
-<div class="panel" data-fold="latency">
+<!-- ------------------------------------------------------- latency and loss -->
+<div class="panel" id="latency" data-fold="latency">
     <h2>
         Latency and loss
         <span class="h2-extra muted">
             {% if latency.problems %}
                 {% set points = latency.problems | map(attribute='device_id') | unique | list | length %}
-                {{ latency.problems | length }}
-                {{ latency.problems | length | plural('measurement', 'measurements', 'measurements') }} ·
+                {{ _("Showing %(p0)s of %(p1)s measurements", p0=visible_latency_problems | length, p1=latency.problems | length) }} ·
                 {{ points }} {{ points | plural('device', 'devices', 'devices') }} ·
             {% endif %}
             pinged from the devices · worst first, click headers to sort
         </span>
     </h2>
+    {% if latency.problems | length > section_limit %}
+    <div class="monitoring-section-actions">
+        <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'latency' %}&expand=latency{% endif %}#latency">
+            {% if expand == 'latency' %}{{ _("Show fewer") }}
+            {% else %}{{ _("Show all (%(p0)s)", p0=latency.problems | length) }}{% endif %}
+        </a>
+    </div>
+    {% endif %}
     {% if latency.problems %}
     <div class="table-wrap">
         <table class="sortable">
@@ -229,7 +253,7 @@
             </tr>
             </thead>
             <tbody>
-            {% for r in latency.problems %}
+            {% for r in visible_latency_problems %}
                 <tr>
                     <td><a href="/devices/{{ r.device_id }}">{{ r.device_name }}</a></td>
                     <td class="mono nowrap">
@@ -257,14 +281,25 @@
     {% endif %}
 </div>
 
-<!-- ------------------------------------------------------- молчащие цели -->
+<!-- --------------------------------------------------- non-responsive targets -->
 {% if latency.mute %}
-<div class="panel" data-fold="mute">
+<div class="panel" id="mute" data-fold="mute">
     <h2>
-        Targets not responding to ICMP
-        <span class="h2-extra muted">{{ latency.mute | length }} · these are not link problems</span>
-    </h2>
+         Targets not responding to ICMP
+         <span class="h2-extra muted">
+             {{ _("Showing %(p0)s of %(p1)s", p0=visible_latency_mute | length, p1=latency.mute | length) }}
+             · these are not link problems
+         </span>
+     </h2>
     <div class="panel-body">
+        {% if latency.mute | length > section_limit %}
+        <div class="monitoring-section-actions">
+            <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'mute' %}&expand=mute{% endif %}#mute">
+                {% if expand == 'mute' %}{{ _("Show fewer") }}
+                {% else %}{{ _("Show all (%(p0)s)", p0=latency.mute | length) }}{% endif %}
+            </a>
+        </div>
+        {% endif %}
         <div class="hint" style="margin-bottom:9px">
             These addresses have never responded. Usually either the provider
             blocks ICMP (common for gateways), or the site has no route to the
@@ -273,7 +308,7 @@
             card; its entry disappears after restart.
         </div>
         <div class="map-grid">
-            {% for r in latency.mute %}
+            {% for r in visible_latency_mute %}
                 <a class="map-cell unknown" href="/devices/{{ r.device_id }}"
                     title="{{ r.device_name }}: {{ r.target }} does not respond to ICMP">
                     <div class="n">{{ r.device_name }}</div>
@@ -286,11 +321,22 @@
 {% endif %}
 
 {% if can("alerts.view") %}
-<!-- ---------------------------------------------------------------- лента -->
-<div class="panel" data-fold="alert-events">
+<!-- ------------------------------------------------------------ alert history -->
+<div class="panel" id="alert-events" data-fold="alert-events">
         <h2>Alert history
-        <span class="h2-extra muted">thresholds</span>
+        <span class="h2-extra muted">
+            {{ _("Showing %(p0)s of %(p1)s", p0=visible_alert_events | length, p1=alert_events_count) }}
+            · thresholds
+        </span>
     </h2>
+    {% if alert_events_count > section_limit %}
+    <div class="monitoring-section-actions">
+        <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'alerts' %}&expand=alerts{% endif %}#alert-events">
+            {% if expand == 'alerts' %}{{ _("Show fewer") }}
+            {% else %}{{ _("Show all (%(p0)s)", p0=alert_events_count) }}{% endif %}
+        </a>
+    </div>
+    {% endif %}
     {% if alert_events %}
     <div class="table-wrap">
         <table>
@@ -300,13 +346,11 @@
                 <th class="nowrap">Started</th><th class="nowrap">Duration</th>
             </tr></thead>
             <tbody>
-            {% for e in alert_events %}
+            {% for e in visible_alert_events %}
                 <tr>
                     <td class="nowrap">{{ e.ts | dt }}</td>
-                    {# Через перевод: обычные имена точек в словаре не лежат
-                       и проходят как есть, а событие про саму панель
-                       подписано «Панель», и на английской странице оно
-                       должно быть по-английски. #}
+                    {# Device names pass through unchanged; panel-level events
+                       are translated because they are application-authored. #}
                     <td>{% if e.device_id %}<a href="/devices/{{ e.device_id }}">{{ e.device_name }}</a>{% else %}{{ e.device_name | t }}{% endif %}</td>
                     <td>{{ e.rule_name | t }}</td>
                     <td class="nowrap">
@@ -316,12 +360,11 @@
                             <span class="badge online">back to normal</span>
                         {% endif %}
                     </td>
-                    {# У выздоровления значение всегда нормальное: «0 мин»
-                       после подъёма это правда, но правда бесполезная #}
+                    {# A recovery value is always normal, so omit it from the
+                       alert history where it would add no useful context. #}
                     <td class="mono">{% if e.kind == 'fired' %}{{ e.value_text }}{% endif %}</td>
-                    {# Время начала, а не срабатывания: их разделяет выдержка,
-                       и «упало в 12:17» человеку нужнее, чем «правило
-                       загорелось в 12:47». #}
+                    {# Show when the condition began, not when its hold period
+                       elapsed; that is the more useful outage timestamp. #}
                     <td class="nowrap mono muted">{{ e.began_text }}</td>
                     <td class="nowrap mono">{{ e.lasted_text }}</td>
                 </tr>
@@ -336,7 +379,7 @@
 {% endif %}
 
 <div class="grid cols-2">
-    <!-- ----------------------------------------------------------- события -->
+    <!-- -------------------------------------------------------- status changes -->
     <div class="panel" data-fold="events">
         <h2>Recent status changes</h2>
         <div class="table-wrap">
@@ -349,17 +392,28 @@
         </div>
     </div>
 
-    <!-- ------------------------------------------------- нестабильные точки -->
-    <div class="panel" data-fold="flapping">
+    <!-- ------------------------------------------------------- unstable sites -->
+    <div class="panel" id="flapping" data-fold="flapping">
         <h2>Unstable sites
-            <span class="h2-extra muted">in the last 24 hours{% if flapping | length >= 10 %} · first 10{% endif %}</span>
+            <span class="h2-extra muted">
+                {{ _("Showing %(p0)s of %(p1)s", p0=visible_flapping | length, p1=flapping | length) }}
+                · in the last 24 hours
+            </span>
         </h2>
-        {% if flapping %}
+        {% if flapping | length > flapping_limit %}
+        <div class="monitoring-section-actions">
+            <a class="monitoring-more" href="/monitoring?hours={{ hours }}{% if expand != 'flapping' %}&expand=flapping{% endif %}#flapping">
+                {% if expand == 'flapping' %}{{ _("Show fewer") }}
+                {% else %}{{ _("Show all (%(p0)s)", p0=flapping | length) }}{% endif %}
+            </a>
+        </div>
+        {% endif %}
+        {% if visible_flapping %}
         <div class="table-wrap">
             <table>
                 <thead><tr><th>Device</th><th>Address</th><th class="nowrap">Status changes</th><th class="nowrap">brief dropouts</th></tr></thead>
                 <tbody>
-                {% for f in flapping %}
+                {% for f in visible_flapping %}
                     <tr>
                         <td><a href="/devices/{{ f.device_id }}">{{ f.device_name }}</a></td>
                         <td class="mono">{{ f.device_host }}</td>
@@ -380,13 +434,14 @@
         {% endif %}
     </div>
 </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
 <script>
     markRefreshed();
 
-    // Карта, плитки и лента обновляются сами — страницу можно держать открытой
+    // Refresh the map, summary tiles, and event feed while the page stays open.
     setInterval(async () => {
         if (document.hidden) { return; }
         if ($('.modal-backdrop.open')) { return; }
@@ -401,7 +456,7 @@
             document.getElementById('events-rows').innerHTML =
                 await (await fetch('/dashboard/events')).text();
             markRefreshed();
-        } catch (e) { /* сеть моргнула — не страшно */ }
+        } catch (e) { /* A brief network interruption is recoverable. */ }
     }, {{ ui_refresh_interval * 1000 }});
 </script>
 {% endblock %}

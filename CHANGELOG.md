@@ -2,6 +2,20 @@
 
 This changelog covers the independent Tikpilot² release line.
 
+## 1.4.5 — Dashboard and monitoring overview
+
+### Fixed
+
+- Kept syslog silence warnings after log retention and distinguished a full
+  router disk from missing or invalid free-space readings.
+
+### Changed
+
+- Added a collapsible dashboard summary for fleet and panel conditions that
+  need attention.
+- Limited long Monitoring lists with per-section expansion and showed only
+  problematic hosts on the status map.
+
 ## 1.4.4 — Quieter logs and clearer security guidance
 
 ### Changed

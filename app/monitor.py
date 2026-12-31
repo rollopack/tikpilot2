@@ -1028,17 +1028,27 @@ def summary(scope: Scope = NO_SCOPE) -> dict[str, Any]:
     return data
 
 
-def status_map(scope: Scope = NO_SCOPE) -> list[dict[str, Any]]:
+def status_map(
+    scope: Scope = NO_SCOPE, problems_only: bool = False
+) -> list[dict[str, Any]]:
     """
-    Return all devices grouped for the status map.
+    Return grouped devices for the status map.
 
     Within each group, show problematic devices first so they are not missed.
+    When ``problems_only`` is set, include only offline, unknown, or
+    intermittently failing devices.
     """
+    problem_filter = (
+        " AND (COALESCE(d.status, 'unknown') <> 'online' "
+        "OR COALESCE(d.fail_streak, 0) > 0)"
+        if problems_only
+        else ""
+    )
     devices = query(
         "SELECT d.id, d.name, d.host, d.status, d.fail_streak, d.status_changed_at, "
         "d.ros_version, d.last_error, g.name AS group_name, g.color AS group_color "
         "FROM devices d LEFT JOIN groups g ON g.id = d.group_id "
-        f"WHERE d.enabled = 1{scope[0]}",
+        f"WHERE d.enabled = 1{scope[0]}{problem_filter}",
         tuple(scope[1]),
     )
     order = {"offline": 0, "unknown": 1, "online": 2}
@@ -1222,7 +1232,7 @@ def device_timeline(device_id: int, limit: int = 60) -> list[dict[str, Any]]:
 
 
 def flapping_devices(hours: int = 24, min_events: int = 4,
-                     scope: Scope = NO_SCOPE) -> list[Any]:
+                     scope: Scope = NO_SCOPE, limit: int = 10) -> list[Any]:
     """
     Return devices with the most status changes during the last day.
 
@@ -1233,6 +1243,6 @@ def flapping_devices(hours: int = 24, min_events: int = 4,
         "SUM(short) AS flaps "
         "FROM status_events WHERE ts > datetime('now', ?) "
         + (f"AND device_id IN (SELECT d.id FROM devices d WHERE 1=1{scope[0]}) " if scope[0] else "")
-        + "GROUP BY device_id HAVING events >= ? ORDER BY events DESC LIMIT 10",
-        (f"-{hours} hours", *scope[1], min_events),
+        + "GROUP BY device_id HAVING events >= ? ORDER BY events DESC LIMIT ?",
+        (f"-{hours} hours", *scope[1], min_events, limit),
     )

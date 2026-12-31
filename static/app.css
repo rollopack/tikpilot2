@@ -69,7 +69,7 @@
 
     /* Layout dimensions. The sidebar width is a token because both the
        sidebar and its contents depend on it in expanded and collapsed states. */
-    --topbar-h:      56px;
+    --topbar-h:      48px;
     --rail-w:        228px;
     --shadow:        0 2px 8px rgba(20, 40, 36, .08);
     --shadow-lg:     0 8px 28px rgba(20, 40, 36, .16);
@@ -384,14 +384,85 @@ a:hover { text-decoration: underline; }
     border-top: 1px solid var(--border);
 }
 
+/* Monitoring is a dense operations page: align each section on one rhythm,
+   while keeping long tables internally scrollable on narrow screens. */
+.monitoring-page {
+    display: grid;
+    gap: 14px;
+}
+.monitoring-page > .panel,
+.monitoring-page > .grid,
+.monitoring-page .grid > .panel {
+    margin-bottom: 0;
+}
+.monitoring-page .panel > h2 {
+    justify-content: flex-start;
+}
+.monitoring-page .panel > h2 .h2-extra {
+    margin-inline-start: auto;
+}
+.monitoring-section-actions {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 18px 7px;
+}
+.monitoring-page .panel-body > .monitoring-section-actions {
+    margin-bottom: 8px;
+    padding: 0;
+}
+.monitoring-more {
+    color: var(--accent);
+    font-weight: 600;
+    white-space: nowrap;
+}
+.monitoring-more:hover { text-decoration: underline; }
+
+/* Keep dashboard sections on one vertical rhythm instead of combining the
+   grid gap with the default bottom margin on panels. */
+.dashboard-page {
+    display: grid;
+    gap: 14px;
+}
+.dashboard-page > .page-head,
+.dashboard-page > .alert,
+.dashboard-page > .panel,
+.dashboard-page > .grid {
+    margin-bottom: 0;
+}
+.dashboard-page .grid > .panel { margin-bottom: 0; }
+.dashboard-disabled-note { margin: 0; }
+
 /* ---------------------------------------------------- requires attention
 
    This dashboard block uses color only in a narrow stripe at the left.
    Coloring every whole row would create a traffic light with no clear focus.
    The count is prominent because it is the first thing people need to know. */
 .panel.attention { border-color: var(--border-strong); }
-.panel.attention.bad > h2 { color: var(--err); }
-.panel.attention.warn > h2 { color: var(--warn); }
+.panel.attention > summary {
+    display: flex; align-items: center; gap: 10px;
+    padding: 15px 18px 9px;
+    list-style: none; cursor: pointer;
+}
+.panel.attention > summary::-webkit-details-marker { display: none; }
+.panel.attention > summary::before {
+    content: "";
+    display: block; flex: 0 0 7px;
+    width: 7px; height: 7px;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: rotate(45deg);
+    transition: transform .12s ease;
+}
+.panel.attention:not([open]) > summary::before { transform: rotate(-45deg); }
+.panel.attention > summary h2 {
+    flex: 1; display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin: 0; padding: 0;
+    font-size: 13px; font-weight: 700;
+    text-transform: uppercase; letter-spacing: normal;
+    color: var(--muted); background: none;
+}
+.panel.attention.bad > summary h2 { color: var(--err); }
+.panel.attention.warn > summary h2 { color: var(--warn); }
 
 .attn-row {
     display: flex; align-items: center; gap: 12px;
@@ -1036,6 +1107,9 @@ dialog.modal::backdrop { background: rgba(20, 28, 36, .55); }
         font-size: 11.5px;
         line-height: 1.4;
     }
+    .monitoring-page .panel > h2 .h2-extra { flex-wrap: wrap; }
+    .monitoring-section-actions { padding: 0 11px 6px; }
+    .monitoring-page .panel-body > .monitoring-section-actions { padding: 0; }
 
     /* Scroll wide tables horizontally instead of squeezing them into narrow
        columns. Apply this at four or more columns; smaller tables do not need
@@ -1343,14 +1417,15 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 .panel > h2.foldable { cursor: pointer; user-select: none; }
 .panel > h2.foldable:hover { color: var(--text); }
 .panel > h2.foldable::before {
-    content: "\25BE";
-    display: inline-block;
-    width: 13px;
-    font-size: 10px;
-    color: var(--muted);
+    content: "";
+    display: block; flex: 0 0 7px; align-self: center;
+    width: 7px; height: 7px;
+    border-right: 1.5px solid var(--muted);
+    border-bottom: 1.5px solid var(--muted);
+    transform: rotate(45deg);
     transition: transform .12s ease;
 }
-.panel.folded > h2.foldable::before { transform: rotate(-90deg); }
+.panel.folded > h2.foldable::before { transform: rotate(-45deg); }
 .panel.folded > *:not(h2) { display: none; }
 .panel.folded { padding-bottom: 0; }
 
@@ -1565,9 +1640,11 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 .dv-list > div:last-child { border-bottom: 0; }
 
 /* ======================================================= device detail */
-.device-detail-head { align-items: center; margin-bottom: 12px; }
+.device-detail-head {
+    align-items: flex-start; flex-wrap: nowrap; margin-bottom: 12px;
+}
 .device-heading {
-    display: flex; align-items: flex-start; gap: 14px; min-width: 0;
+    display: flex; flex: 1 1 0; align-items: flex-start; gap: 14px; min-width: 0;
 }
 .device-heading h1 {
     display: flex; align-items: center; flex-wrap: wrap; gap: 9px;
@@ -1576,7 +1653,7 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
     display: flex; flex-direction: column; gap: 3px;
 }
 .device-comment { margin-top: 4px; }
-.device-detail-actions { align-items: center; }
+.device-detail-actions { flex-wrap: nowrap; align-items: center; }
 .device-tools { position: relative; }
 .device-tools > summary { list-style: none; cursor: pointer; }
 .device-tools > summary::-webkit-details-marker { display: none; }
@@ -1650,8 +1727,8 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 }
 @media (max-width: 720px) {
     .device-heading { flex-wrap: wrap; gap: 8px; }
-    .device-detail-head { align-items: flex-start; }
-    .device-detail-actions { width: 100%; }
+    .device-detail-head { flex-wrap: wrap; }
+    .device-detail-actions { width: 100%; flex-wrap: wrap; }
     .device-summary-card { padding: 12px; }
     .device-clients-wrap { overflow: auto; }
     .device-clients { min-width: 560px; }
@@ -1695,6 +1772,7 @@ table.dt td { padding: 0 6px; vertical-align: top; border: 0; }
 .pref-notification-delivery { grid-column: 1 / -1; }
 .pref-group { margin-bottom: 18px; break-inside: avoid; }
 .pref-group .field { max-width: 520px; }
+.settings-reference-panel > h2.foldable { justify-content: flex-start; }
 .settings-operation-panel .pref-columns { grid-template-columns: 1fr; }
 .settings-operation-panel .pref-group .field { max-width: none; }
 

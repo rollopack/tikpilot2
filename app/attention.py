@@ -244,19 +244,17 @@ def _check_backups(scope: tuple[str, list[Any]]) -> Item | None:
 
 def _check_syslog(scope: tuple[str, list[Any]]) -> Item | None:
     """
-    Точки, которые слали журнал и перестали.
+    Devices that used to send logs and have gone quiet.
 
-    Именно «слали и перестали»: точка, которая не настроена на отправку,
-    молчит законно, и записывать её в проблемы значит показывать сорок
-    строк тем, кто журналом не пользуется.
+    A device that has never sent logs may not be configured to do so. Keep it
+    out of the warning while retaining last-seen state beyond log retention.
     """
     rows = [dict(r) for r in query(
-        "SELECT d.id, d.name, MAX(s.ts) AS last_line"
-        " FROM syslog s JOIN devices d ON d.id = s.device_id"
-        " WHERE s.ts >= datetime('now', '-7 days')"
-        f" AND d.enabled = 1{scope[0]} GROUP BY d.id"
-        f" HAVING last_line < datetime('now', '-{SYSLOG_SILENT_HOURS} hours')"
-        " ORDER BY last_line",
+        "SELECT d.id, d.name, d.last_syslog_at AS last_line"
+        " FROM devices d"
+        " WHERE d.enabled = 1 AND d.last_syslog_at IS NOT NULL"
+        f" AND d.last_syslog_at < datetime('now', '-{SYSLOG_SILENT_HOURS} hours')"
+        f"{scope[0]} ORDER BY d.last_syslog_at",
         tuple(scope[1]),
     )]
     if not rows:
@@ -414,7 +412,7 @@ def _check_router_space(scope: tuple[str, list[Any]]) -> Item | None:
         "       ROUND(d.free_space / 1048576.0, 1) AS free_mib,"
         "       ROUND(100.0 * d.free_space / d.total_space, 1) AS free_percent"
         " FROM devices d"
-        f" WHERE d.enabled = 1 AND d.total_space > 0 AND d.free_space > 0{scope[0]}"
+        f" WHERE d.enabled = 1 AND d.total_space > 0 AND d.free_space_known = 1{scope[0]}"
         f" AND (100.0 * d.free_space / d.total_space) <= {SPACE_PERCENT}"
         " ORDER BY free_percent",
         tuple(scope[1]),

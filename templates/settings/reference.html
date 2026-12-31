@@ -1,7 +1,7 @@
 {% extends "settings/layout.html" %}
 {% block tab_body %}
-{# Справочники: списки, по которым панель узнаёт железо и операторов.
-   Меняются редко и сами по себе, поэтому живут отдельно от параметров. #}
+{# Reference lists used to identify hardware and operators. They change rarely
+   and are kept separate from operational settings. #}
 {% if can("users.manage") %}
 <div class="panel">
     <h2>Vendors by MAC</h2>
@@ -29,7 +29,7 @@
 {% endif %}
 
 {% if can("devices.edit") %}
-<div class="panel" data-fold="model-aliases">
+<div class="panel settings-reference-panel" data-fold="model-aliases">
     <h2>Model aliases
         <span class="badge tag-slate">{{ local_models | length }}</span>
     </h2>
@@ -128,7 +128,7 @@
 {% endif %}
 
 {% if local_operators and can("devices.edit") %}
-<div class="panel" data-fold="local-operators">
+<div class="panel settings-reference-panel" data-fold="local-operators">
     <h2>Local operator names
         <span class="badge tag-slate">{{ local_operators | length }}</span>
     </h2>
@@ -186,7 +186,7 @@
 {% endif %}
 
 {% if unknown_operators and can("devices.edit") %}
-<div class="panel" data-fold="operators">
+<div class="panel settings-reference-panel" data-fold="operators">
     <h2>Operator names
         <span class="badge tag-slate">{{ unknown_operators | length }}</span>
     </h2>

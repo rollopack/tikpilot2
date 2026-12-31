@@ -462,7 +462,9 @@ CREATE TABLE IF NOT EXISTS devices (
     -- только долей: 2 МиБ на плате с 16 МБ флеша это отказ обновления,
     -- а на плате со 128 МБ обычное дело
     free_space    INTEGER NOT NULL DEFAULT 0,
+    free_space_known INTEGER NOT NULL DEFAULT 0,
     total_space   INTEGER NOT NULL DEFAULT 0,
+    last_syslog_at TEXT,
     architecture  TEXT NOT NULL DEFAULT '',   -- arm, mipsbe, tile, x86 ...
     latest_version TEXT NOT NULL DEFAULT '',  -- доступная версия по данным MikroTik
     update_status TEXT NOT NULL DEFAULT '',   -- ответ check-for-updates
@@ -843,7 +845,10 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
         ("total_memory", "INTEGER NOT NULL DEFAULT 0"),
         # Место на диске роутера: свободное и всего, байты
         ("free_space", "INTEGER NOT NULL DEFAULT 0"),
+        ("free_space_known", "INTEGER NOT NULL DEFAULT 0"),
         ("total_space", "INTEGER NOT NULL DEFAULT 0"),
+        # Последняя полученная строка syslog не зависит от retention
+        ("last_syslog_at", "TEXT"),
         ("disabled_at", "TEXT NOT NULL DEFAULT ''"),
         # Вход по SSH ключом: сам ключ и выбранный способ входа
         ("ssh_key_enc", "TEXT NOT NULL DEFAULT ''"),
@@ -967,6 +972,7 @@ MIGRATIONS: dict[str, list[tuple[str, str]]] = {
 def _migrate() -> None:
     """Добавить недостающие колонки в уже существующую базу."""
     conn = get_conn()
+    added_free_space_known = False
     for table, columns in MIGRATIONS.items():
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
         if not existing:
@@ -976,6 +982,29 @@ def _migrate() -> None:
             if name not in existing:
                 with write_lock:
                     conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                if table == "devices" and name == "free_space_known":
+                    added_free_space_known = True
+    # Positive historical readings are known; legacy zeros cannot distinguish
+    # an empty disk from a field RouterOS did not provide.
+    if added_free_space_known:
+        conn.execute(
+            "UPDATE devices SET free_space_known=1 "
+            "WHERE free_space>0"
+        )
+    # Seed the durable last-seen value from retained rows once per device.
+    # The existing (device_id, ts) index keeps this bounded by device history.
+    tables = {
+        row["name"] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table'"
+        )
+    }
+    if "syslog" in tables:
+        conn.execute(
+            "UPDATE devices SET last_syslog_at = ("
+            "SELECT MAX(s.ts) FROM syslog s WHERE s.device_id=devices.id"
+            ") WHERE last_syslog_at IS NULL AND EXISTS ("
+            "SELECT 1 FROM syslog s WHERE s.device_id=devices.id)"
+        )
     _migrate_wg_peer_settings(conn)
 
 
@@ -1039,6 +1068,17 @@ def _as_bytes(value: Any) -> int:
         return 0
 
 
+def _as_optional_bytes(value: Any) -> int | None:
+    """Return a non-negative byte count, preserving zero as a real reading."""
+    if value is None:
+        return None
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed >= 0 else None
+
+
 def save_device_info(device_id: int, info: dict[str, Any]) -> None:
     """
     Записать сведения, полученные с устройства при успешном подключении.
@@ -1047,13 +1087,15 @@ def save_device_info(device_id: int, info: dict[str, Any]) -> None:
     а не в одном из них.
     """
     now = utcnow()
+    free_space = _as_optional_bytes(info.get("free_space_bytes"))
     execute(
         "UPDATE devices SET ros_version=?, "
         "current_firmware=COALESCE(NULLIF(?, ''), current_firmware), "
         "upgrade_firmware=COALESCE(NULLIF(?, ''), upgrade_firmware), "
         "board_name=?, identity=?, uptime=?, "
         "cpu_load=?, free_memory=?, total_memory=COALESCE(NULLIF(?, 0), total_memory), "
-        "free_space=?, total_space=COALESCE(NULLIF(?, 0), total_space), "
+        "free_space=?, free_space_known=?, "
+        "total_space=COALESCE(NULLIF(?, 0), total_space), "
         "architecture=?, last_check=?, last_seen=?, "
         "last_error='', fail_streak=0, updated_at=? WHERE id=?",
         (
@@ -1069,7 +1111,8 @@ def save_device_info(device_id: int, info: dict[str, Any]) -> None:
             # сохраняется. Объём памяти не меняется, и терять его из-за
             # одного неполного ответа незачем
             _as_bytes(info.get("total_memory_bytes")),
-            _as_bytes(info.get("free_space_bytes")),
+            free_space if free_space is not None else 0,
+            int(free_space is not None),
             # Объём диска, как и памяти, не меняется: неполный ответ
             # не должен его стирать
             _as_bytes(info.get("total_space_bytes")),
